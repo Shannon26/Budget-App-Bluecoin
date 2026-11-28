@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
+import { useMemberContext } from "../../shared/MemberContext";
 import type { Member, TransferRequestRecord, TransferRequestsResponse } from "../../shared/types";
 
 interface TransferReviewProps {
@@ -15,16 +16,6 @@ const emptyRequests: TransferRequestsResponse = {
   incoming_count: 0,
   outgoing_count: 0,
 };
-
-function currentMemberId(): number {
-  try {
-    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem("paisa.memberId");
-    const parsed = raw === null ? NaN : Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-  } catch {
-    return 1;
-  }
-}
 
 export default function TransferReview({ onBack, onMessage, onChanged }: TransferReviewProps) {
   const [requests, setRequests] = useState<TransferRequestsResponse>(emptyRequests);
@@ -50,7 +41,8 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
     void load();
   }, [load]);
 
-  const me = currentMemberId();
+  const { currentMember } = useMemberContext();
+  const me = currentMember?.id ?? 0;
 
   function memberName(id: number): string {
     if (id === me) return "You";

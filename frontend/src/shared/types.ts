@@ -33,6 +33,13 @@ export interface AccountMetadata {
 
 export interface Account extends AccountMetadata {
   balance_minor: number;
+  owner_member_id: number | null;
+  can_write: boolean;
+}
+
+export interface HealthResponse {
+  status: string;
+  household_enabled: boolean;
 }
 
 export interface AccountUpdate {
@@ -321,6 +328,8 @@ export interface LedgerEntry {
   reconciled: boolean;
   transfer_id: number | null;
   labels: Label[];
+  can_write: boolean;
+  is_cross_member: boolean;
 }
 
 export interface DailyTotal {
@@ -358,6 +367,9 @@ export interface SavedFilter {
 }
 
 export interface BudgetState {
+  current_member: Member;
+  household_enabled: boolean;
+  pending_incoming_requests: number;
   accounts: Account[];
   account_types: AccountTypeDefinition[];
   totals: Totals;

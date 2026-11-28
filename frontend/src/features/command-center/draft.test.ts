@@ -41,6 +41,8 @@ const accounts: Account[] = [
     cutoff_day: null,
     due_day: null,
     balance_minor: 0,
+    owner_member_id: 1,
+    can_write: true,
   },
 ];
 

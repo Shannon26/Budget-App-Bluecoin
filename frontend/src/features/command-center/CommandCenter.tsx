@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
+import { useMemberContext } from "../../shared/MemberContext";
 import type {
   AssistantUsageSummary,
   BudgetState,
@@ -30,9 +31,9 @@ interface CommandCenterProps {
 const EXAMPLE_PROMPT =
   "Yesterday I paid ₹240 for lunch from HDFC and ₹80 for coffee in cash.";
 
-function emptyDraft(): Draft {
+function emptyDraft(memberId: number): Draft {
   return {
-    member_id: 1,
+    member_id: memberId,
     revision: 0,
     local_date: localDateValue(),
     updated_at: "",
@@ -54,7 +55,9 @@ export default function CommandCenter({
   onOpenLedger,
   onOpenOverview,
 }: CommandCenterProps) {
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const { currentMember, pendingIncomingRequests } = useMemberContext();
+  const memberId = currentMember?.id ?? 0;
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft(memberId));
   const [loadingDraft, setLoadingDraft] = useState(true);
   const [draftUnavailable, setDraftUnavailable] = useState(false);
   const [composer, setComposer] = useState("");
@@ -63,7 +66,7 @@ export default function CommandCenter({
   const [notice, setNotice] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<SaveReceipt | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
-  const [incomingCount, setIncomingCount] = useState(0);
+  const [incomingCount, setIncomingCount] = useState(pendingIncomingRequests);
   const [usage, setUsage] = useState<AssistantUsageSummary | null>(null);
   const [usageUnavailable, setUsageUnavailable] = useState(false);
 
@@ -86,7 +89,11 @@ export default function CommandCenter({
     return () => {
       current = false;
     };
-  }, []);
+  }, [memberId]);
+
+  useEffect(() => {
+    setIncomingCount(pendingIncomingRequests);
+  }, [pendingIncomingRequests]);
 
   const loadUsage = useCallback(async () => {
     try {
@@ -244,7 +251,7 @@ export default function CommandCenter({
       try {
         const saved = await api.saveDraft(draft.revision);
         setReceipt(saved);
-        setDraft(emptyDraft());
+        setDraft(emptyDraft(memberId));
         setComposer("");
         setNotice(null);
         setShowReceipt(true);
@@ -263,7 +270,7 @@ export default function CommandCenter({
         setBusy(false);
       }
     })();
-  }, [draft.revision, loadRequestCount, onMessage, refresh]);
+  }, [draft.revision, loadRequestCount, memberId, onMessage, refresh]);
 
   const discard = useCallback(() => {
     setError(null);
@@ -275,13 +282,13 @@ export default function CommandCenter({
       } catch (reason) {
         onMessage(reasonText(reason, "Could not discard the draft"), true);
       }
-      setDraft(emptyDraft());
+      setDraft(emptyDraft(memberId));
       setComposer("");
       setReceipt(null);
       setShowReceipt(false);
       onScreen("command-center");
     })();
-  }, [onMessage, onScreen]);
+  }, [memberId, onMessage, onScreen]);
 
   const startNewDraft = useCallback(() => {
     setShowReceipt(false);
@@ -289,7 +296,7 @@ export default function CommandCenter({
     setComposer("");
     setError(null);
     setNotice(null);
-    setDraft(emptyDraft());
+    setDraft(emptyDraft(memberId));
     onScreen("command-center");
     void (async () => {
       try {
@@ -298,7 +305,7 @@ export default function CommandCenter({
         // A fresh local draft is already in place.
       }
     })();
-  }, [applyDraft, onScreen]);
+  }, [applyDraft, memberId, onScreen]);
 
   const prompts = ownPrompts(draft.prompts);
 

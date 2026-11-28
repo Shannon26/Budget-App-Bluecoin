@@ -15,6 +15,7 @@ import type {
   DraftResponse,
   DraftRow,
   FilterDefinition,
+  HealthResponse,
   HouseholdAccountView,
   ItemsSummaryReport,
   Label,
@@ -33,33 +34,51 @@ import type {
   TransferRequestsResponse,
 } from "./types";
 
-const runtimeEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
-
-/** Member headers are only sent in household mode; single-member installs stay unchanged. */
-function householdHeaders(): Record<string, string> {
-  if (runtimeEnv.VITE_PAISA_HOUSEHOLD_ENABLED !== "true") return {};
-  let memberId = "1";
-  let token = runtimeEnv.VITE_PAISA_MEMBER_TOKEN ?? "";
-  try {
-    if (typeof localStorage !== "undefined") {
-      memberId = localStorage.getItem("paisa.memberId") || memberId;
-      token = localStorage.getItem("paisa.memberToken") || token;
-    }
-  } catch {
-    // Storage can be blocked; fall back to configured defaults.
-  }
-  return {
-    "x-paisa-member": memberId,
-    "x-paisa-member-token": token,
-  };
+export interface MemberSession {
+  memberId: number;
+  token: string;
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+let memberSession: MemberSession | null = null;
+let unauthorizedListener: (() => void) | null = null;
+
+export function setMemberSession(session: MemberSession | null): void {
+  memberSession = session;
+}
+
+export function onUnauthorized(listener: (() => void) | null): void {
+  unauthorizedListener = listener;
+}
+
+function requestHeaders(auth: "current" | "none"): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (auth === "current" && memberSession) {
+    headers["x-paisa-member"] = String(memberSession.memberId);
+    headers["x-paisa-member-token"] = memberSession.token;
+  }
+  return headers;
+}
+
+async function request<T>(
+  path: string,
+  options?: RequestInit,
+  auth: "current" | "none" = "current",
+): Promise<T> {
+  const requestSession = memberSession;
   const response = await fetch(`/api${path}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
-      ...householdHeaders(),
+      ...requestHeaders(auth),
       ...options?.headers,
     },
   });
@@ -71,7 +90,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const message = body && "error" in body && body.error ? body.error : "Request failed";
-    throw new Error(message);
+    if (
+      response.status === 401 &&
+      auth === "current" &&
+      requestSession !== null &&
+      memberSession === requestSession
+    ) {
+      unauthorizedListener?.();
+    }
+    throw new ApiError(response.status, message);
   }
 
   return body as T;
@@ -94,15 +121,20 @@ function ledgerPath(filter: FilterDefinition, offset: number): string {
 }
 
 async function downloadCsv(path: string): Promise<Blob> {
-  const response = await fetch(`/api${path}`, { headers: householdHeaders() });
+  const requestSession = memberSession;
+  const response = await fetch(`/api${path}`, { headers: requestHeaders("current") });
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error || "Could not export ledger");
+    if (response.status === 401 && requestSession !== null && memberSession === requestSession) {
+      unauthorizedListener?.();
+    }
+    throw new ApiError(response.status, body?.error || "Could not export ledger");
   }
   return response.blob();
 }
 
 export const api = {
+  health: () => request<HealthResponse>("/health", undefined, "none"),
   state: () => request<BudgetState>("/state"),
   netEarnings: (month: string) =>
     request<NetEarningsReport>(`/reports/net-earnings?month=${encodeURIComponent(month)}`),
@@ -363,6 +395,12 @@ export const api = {
     request<TransferRequestRecord>(`/transfers/${id}/reverse`, { method: "POST" }),
 
   // Household views and ownership assignment.
+  discoverHouseholdMembers: (token: string) =>
+    request<Member[]>(
+      "/household/members",
+      { headers: { "x-paisa-member-token": token } },
+      "none",
+    ),
   householdMembers: () => request<Member[]>("/household/members"),
   householdAccounts: (memberId?: number) =>
     request<HouseholdAccountView>(

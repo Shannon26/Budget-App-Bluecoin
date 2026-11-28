@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
+import { useMemberContext } from "../../shared/MemberContext";
 import type {
   Account,
   AssignmentSelection,
@@ -16,46 +17,15 @@ interface AccountsViewProps {
   refresh: () => Promise<void>;
 }
 
-function currentMemberId(): number {
-  try {
-    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem("paisa.memberId");
-    const parsed = raw === null ? NaN : Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function fallbackView(
-  owner: Member,
-  accounts: Account[],
-  readOnly: boolean,
-): HouseholdAccountView {
-  return {
-    owner,
-    read_only: readOnly,
-    accounts: accounts.map((account) => ({
-      id: account.id,
-      name: account.name,
-      account_type: account.account_type,
-      currency: account.currency,
-      opening_balance_minor: account.opening_balance_minor,
-      balance_minor: account.balance_minor,
-      owner_member_id: owner.id,
-      can_write: !readOnly,
-    })),
-  };
-}
-
 export default function AccountsView({
   accounts,
   onBack,
   onMessage,
   refresh,
 }: AccountsViewProps) {
-  const myId = currentMemberId();
-  const defaultMembers: Member[] = [{ id: myId, name: "You", is_designated: false }];
-  const membersRef = useRef<Member[]>(defaultMembers);
+  const { currentMember } = useMemberContext();
+  const myId = currentMember?.id ?? 0;
+  const defaultMembers: Member[] = currentMember ? [currentMember] : [];
   const [members, setMembers] = useState<Member[]>(defaultMembers);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<HouseholdAccountView | null>(null);
@@ -72,7 +42,6 @@ export default function AccountsView({
         const list = await api.householdMembers();
         if (current) {
           const resolved = list.length > 0 ? list : defaultMembers;
-          membersRef.current = resolved;
           setMembers(resolved);
         }
       } catch {
@@ -85,14 +54,8 @@ export default function AccountsView({
         if (current) setView(result);
       } catch (reason) {
         if (!current) return;
-        const targetId = selectedId ?? myId;
-        const owner =
-          membersRef.current.find((member) => member.id === targetId) ??
-          (selectedId === null
-            ? { id: myId, name: "You", is_designated: false }
-            : { id: selectedId, name: `Member ${selectedId}`, is_designated: false });
-        setView(fallbackView(owner, accounts, selectedId !== null));
-        if (selectedId === null && reason instanceof Error) setError(reason.message);
+        setView(null);
+        setError(reason instanceof Error ? reason.message : "Could not load household accounts");
       }
     })();
     void (async () => {
@@ -118,12 +81,12 @@ export default function AccountsView({
     return () => {
       current = false;
     };
-  }, [accounts, myId, selectedId]);
+  }, [accounts, currentMember, myId, selectedId]);
 
   useEffect(() => load(), [load]);
 
   const readOnly = selectedId !== null;
-  const owner = view?.owner ?? { id: myId, name: "You", is_designated: false };
+  const owner = view?.owner ?? currentMember ?? { id: myId, name: "You", is_designated: false };
 
   async function submitAssignments(kind: "propose" | "confirm") {
     if (!assignments) return;

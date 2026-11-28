@@ -131,6 +131,53 @@ button:disabled {
   box-shadow: 0 0 0 4px rgba(78, 155, 108, 0.12);
 }
 
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.profile-badge {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px 7px 13px;
+  border: 1px solid rgba(23, 63, 53, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 253, 247, 0.72);
+}
+
+.profile-badge strong,
+.profile-badge small {
+  display: block;
+}
+
+.profile-badge strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.profile-badge small {
+  margin-top: 2px;
+  color: var(--green);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.profile-modal {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.profile-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .hero {
   position: relative;
   display: grid;

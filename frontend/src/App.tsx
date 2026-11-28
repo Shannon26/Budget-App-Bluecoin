@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "./shared/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  api,
+  ApiError,
+  onUnauthorized,
+  setMemberSession,
+  type MemberSession,
+} from "./shared/api";
 import { localDateValue } from "./shared/date";
-import type { BudgetState } from "./shared/types";
+import { MemberContext } from "./shared/MemberContext";
+import ProfileModal from "./shared/ProfileModal";
+import type { BudgetState, Member } from "./shared/types";
 import CommandCenter, { type CommandScreen } from "./features/command-center/CommandCenter";
 import BalanceSheet from "./features/reports/BalanceSheet";
 import CashFlowTrend from "./features/reports/CashFlowTrend";
@@ -16,7 +24,43 @@ import LabelReport from "./features/reports/LabelReport";
 import NetEarnings from "./features/reports/NetEarnings";
 import { useOverviewForms } from "./features/overview/useOverviewForms";
 
+const MEMBER_ID_KEY = "paisa.memberId";
+const MEMBER_TOKEN_KEY = "paisa.memberToken";
+
+function readStoredSession(): MemberSession | null {
+  try {
+    const rawId = localStorage.getItem(MEMBER_ID_KEY);
+    const token = localStorage.getItem(MEMBER_TOKEN_KEY);
+    const memberId = rawId === null ? NaN : Number(rawId);
+    if (!Number.isSafeInteger(memberId) || memberId <= 0 || !token) return null;
+    return { memberId, token };
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredSession(): void {
+  try {
+    localStorage.removeItem(MEMBER_ID_KEY);
+    localStorage.removeItem(MEMBER_TOKEN_KEY);
+  } catch {
+    // Server-driven sign-in still works when browser storage is unavailable.
+  }
+}
+
+function storeSession(session: MemberSession): void {
+  try {
+    localStorage.setItem(MEMBER_ID_KEY, String(session.memberId));
+    localStorage.setItem(MEMBER_TOKEN_KEY, session.token);
+  } catch {
+    // The active in-memory session remains usable when browser storage is unavailable.
+  }
+}
+
 const emptyState: BudgetState = {
+  current_member: { id: 0, name: "", is_designated: false },
+  household_enabled: false,
+  pending_incoming_requests: 0,
   accounts: [],
   account_types: [],
   totals: { income_minor: 0, expense_minor: 0 },
@@ -36,8 +80,16 @@ export default function App() {
   const [budgetMonth, setBudgetMonth] = useState(() => localDateValue().slice(0, 7));
   const [invalidDateCorrection, setInvalidDateCorrection] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [booting, setBooting] = useState(true);
+  const [householdEnabled, setHouseholdEnabled] = useState(false);
+  const householdEnabledRef = useRef(false);
+  const [currentMember, setCurrentMember] = useState<Member | null>(null);
+  const [pendingIncomingRequests, setPendingIncomingRequests] = useState(0);
+  const [profileModal, setProfileModal] = useState<"sign-in" | "switch" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const onMessage = useCallback((message: string, isError = false) => {
     if (isError) {
@@ -49,26 +101,145 @@ export default function App() {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      setData(await api.state());
-      setError(null);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not load your ledger");
-    } finally {
-      setLoading(false);
-    }
+  const requireSignIn = useCallback(() => {
+    generationRef.current += 1;
+    setMemberSession(null);
+    clearStoredSession();
+    setData(emptyState);
+    setCurrentMember(null);
+    setPendingIncomingRequests(0);
+    setLoading(false);
+    setError(null);
+    setNotice(null);
+    setProfileModal("sign-in");
   }, []);
 
+  const loadState = useCallback(
+    async (generation: number) => {
+      setLoading(true);
+      try {
+        const next = await api.state();
+        if (!mountedRef.current || generation !== generationRef.current) return;
+        setData(next);
+        setCurrentMember(next.current_member);
+        setPendingIncomingRequests(next.pending_incoming_requests);
+        setHouseholdEnabled(next.household_enabled);
+        householdEnabledRef.current = next.household_enabled;
+        setError(null);
+      } catch (reason) {
+        if (!mountedRef.current || generation !== generationRef.current) return;
+        if (reason instanceof ApiError && reason.status === 401 && householdEnabledRef.current) {
+          requireSignIn();
+          return;
+        }
+        setError(reason instanceof Error ? reason.message : "Could not load your ledger");
+      } finally {
+        if (mountedRef.current && generation === generationRef.current) setLoading(false);
+      }
+    },
+    [requireSignIn],
+  );
+
+  const refresh = useCallback(
+    () => loadState(generationRef.current),
+    [loadState],
+  );
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    mountedRef.current = true;
+    onUnauthorized(() => {
+      if (householdEnabledRef.current) requireSignIn();
+    });
+    return () => {
+      mountedRef.current = false;
+      onUnauthorized(null);
+    };
+  }, [requireSignIn]);
+
+  useEffect(() => {
+    let current = true;
+    setMemberSession(null);
+    void (async () => {
+      try {
+        const health = await api.health();
+        if (!current) return;
+        setHouseholdEnabled(health.household_enabled);
+        householdEnabledRef.current = health.household_enabled;
+        if (!health.household_enabled) {
+          const generation = ++generationRef.current;
+          await loadState(generation);
+          if (!current) return;
+          setBooting(false);
+          return;
+        }
+        const stored = readStoredSession();
+        if (!stored) {
+          generationRef.current += 1;
+          setData(emptyState);
+          setCurrentMember(null);
+          setPendingIncomingRequests(0);
+          setLoading(false);
+          setProfileModal("sign-in");
+          setBooting(false);
+          return;
+        }
+        setMemberSession(stored);
+        const generation = ++generationRef.current;
+        await loadState(generation);
+        if (!current) return;
+        setBooting(false);
+      } catch (reason) {
+        if (!current) return;
+        setError(reason instanceof Error ? reason.message : "Could not connect to Paisa");
+        setLoading(false);
+        setBooting(false);
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, [loadState]);
+
+  const selectProfile = useCallback(
+    async (member: Member, token: string) => {
+      const generation = ++generationRef.current;
+      const session = { memberId: member.id, token };
+      setMemberSession(session);
+      storeSession(session);
+      setProfileModal(null);
+      setCurrentMember(null);
+      setPendingIncomingRequests(0);
+      setData(emptyState);
+      setActiveTab("command-center");
+      setHistoryAccountId(null);
+      setInvalidDateCorrection(false);
+      setError(null);
+      setNotice(null);
+      await loadState(generation);
+    },
+    [loadState],
+  );
+
+  const openProfileSwitch = useCallback(() => {
+    setProfileModal(currentMember ? "switch" : "sign-in");
+  }, [currentMember]);
+
+  const closeProfileSwitch = useCallback(() => setProfileModal(null), []);
 
   const overviewForms = useOverviewForms(data, refresh, onMessage);
+  const memberContext = {
+    householdEnabled,
+    currentMember,
+    pendingIncomingRequests,
+    loading,
+    openProfileSwitch,
+    closeProfileSwitch,
+    selectProfile,
+  };
 
   return (
-    <div className="app-shell">
+    <MemberContext.Provider value={memberContext}>
+      <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="/" aria-label="Paisa home">
           <span className="brand-mark">₹</span>
@@ -77,9 +248,27 @@ export default function App() {
             <small>a calmer money ledger</small>
           </span>
         </a>
-        <div className="local-badge">
-          <span className="status-dot" />
-          Local-first · SQLite
+        <div className="topbar-actions">
+          {householdEnabled && currentMember && (
+            <div className="profile-badge" data-testid="profile-badge">
+              <span>
+                <strong>{currentMember.name}</strong>
+                {currentMember.is_designated && <small>Designated</small>}
+              </span>
+              <button
+                className="text-button"
+                data-testid="profile-switch"
+                type="button"
+                onClick={openProfileSwitch}
+              >
+                Switch profile
+              </button>
+            </div>
+          )}
+          <div className="local-badge">
+            <span className="status-dot" />
+            Local-first · SQLite
+          </div>
         </div>
       </header>
 
@@ -200,7 +389,7 @@ export default function App() {
         </button>
       </nav>
 
-      <main>
+      <main key={currentMember?.id ?? "signed-out"}>
         {(error || notice) && (
           <div
             className={`message ${error ? "message-error" : "message-success"}`}
@@ -211,6 +400,13 @@ export default function App() {
           </div>
         )}
 
+        {!currentMember ? (
+          <section className="panel empty-state" data-testid="profile-loading">
+            <h2>{booting ? "Loading Paisa…" : "Sign in to continue"}</h2>
+            <p>{error ?? "Household profiles unlock this device’s shared ledger."}</p>
+          </section>
+        ) : (
+          <>
         {(activeTab === "command-center" ||
           activeTab === "review" ||
           activeTab === "transfer-review" ||
@@ -322,12 +518,22 @@ export default function App() {
             <CreditCardSummary accounts={data.accounts} />
           </section>
         )}
+          </>
+        )}
       </main>
 
       <footer>
         <span>Paisa · transactions, categories, budgets, and reports</span>
         <span>Amounts are stored as integer minor units (paise).</span>
       </footer>
-    </div>
+      </div>
+      {profileModal && (
+        <ProfileModal
+          mode={profileModal}
+          onClose={profileModal === "switch" ? closeProfileSwitch : undefined}
+          onSelect={selectProfile}
+        />
+      )}
+    </MemberContext.Provider>
   );
 }

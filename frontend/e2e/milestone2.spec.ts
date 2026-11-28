@@ -3148,6 +3148,9 @@ test("Card Summary has an explicit empty state without report-visible cards", as
       status: 200,
       contentType: "application/json",
       json: {
+        current_member: { id: 1, name: "Member A", is_designated: true },
+        household_enabled: false,
+        pending_incoming_requests: 0,
         accounts: [],
         account_types: [],
         totals: { income_minor: 0, expense_minor: 0 },

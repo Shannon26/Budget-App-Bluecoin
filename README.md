@@ -135,8 +135,10 @@ allowlisted set of these keys from Git-ignored `backend/.env`; process environme
 | `PAISA_ASSISTANT_MODE` | `stub` for offline deterministic proposals; `off` disables. |
 | `PAISA_PORT` | Optional API port for isolated runs; defaults to `3000`. |
 
-The frontend sends `x-paisa-member` and `x-paisa-member-token` only when
-`VITE_PAISA_HOUSEHOLD_ENABLED === "true"`; member id and token come from browser storage.
+The frontend discovers household mode from unauthenticated `GET /api/health`, verifies the shared
+token against `GET /api/household/members`, and then asks the user to choose a profile. The selected
+member id and token are stored as `paisa.memberId` / `paisa.memberToken`; data requests send both
+headers only after that session exists. There is no silent Member 1 or build-time token fallback.
 
 ## Acceptance flow
 

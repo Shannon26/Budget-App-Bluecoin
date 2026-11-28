@@ -28,4 +28,4 @@ curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/a
 curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5173/ >/dev/null
 
 cd "$ROOT/frontend"
-npx playwright test
+npx playwright test "$@"

@@ -10,10 +10,13 @@ implementation detail of the [implementation plan](command-center-implementation
 - `MemberId(i64)` is an axum `FromRequestParts<AppState>` extractor.
 - When `household_enabled == false` (default, including all legacy tests), every request resolves
   to `default_member_id` and legacy permission checks stay permissive for unowned accounts.
-- When enabled, requests must send `x-paisa-member: <id>` and
-  `x-paisa-member-token: <PAISA_MEMBER_TOKEN>`. A missing/invalid token is `401`.
-- Production sign-in remains a separate deployment decision. The shared token is a placeholder
-  trusted boundary, not a user-facing authentication system.
+- When enabled, data requests must send `x-paisa-member: <id>` and
+  `x-paisa-member-token: <PAISA_MEMBER_TOKEN>`. A missing/invalid token or unknown member is `401`.
+- Unauthenticated `GET /api/health` reports `{ status: "ok", household_enabled: bool }`.
+- `GET /api/household/members` accepts the shared token without a member id for token-first profile
+  discovery. The token alone never grants access to ledger data.
+- The shared token remains a deployment-supplied trusted boundary; the frontend provides the
+  token-entry and profile-selection flow without embedding build-time credentials.
 
 ## Shared DTOs (Rust `models/*`, mirrored in TS `shared/types.ts`)
 
@@ -81,10 +84,16 @@ NewTransferRequest (internal) { source_account_id, destination_account_id, amoun
   note, requested_date, sender_member_id, recipient_member_id, source_batch_id?, original_transfer_id? }
 ```
 
-### Household
+### Household and shared state
 
 ```
+Health { status: "ok", household_enabled: boolean }
 Member { id, name, is_designated }
+StateResponse { current_member: Member, household_enabled: boolean,
+                pending_incoming_requests: number, accounts, account_types, totals,
+                categories, category_totals, saved_filters, labels, entries }
+AccountWithBalance { ...Account, balance_minor, owner_member_id: number | null, can_write }
+LedgerEntry { ...ledger fields, can_write, is_cross_member }
 HouseholdAccountView { owner: Member, accounts: HouseholdAccount[], read_only: boolean }
 HouseholdAccount { id, name, account_type, currency, opening_balance_minor, balance_minor,
                    owner_member_id?, can_write }
@@ -98,6 +107,8 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 
 | Method | Path | Response |
 | --- | --- | --- |
+| GET | `/health` | `Health` (unauthenticated runtime discovery) |
+| GET | `/state` | `StateResponse` |
 | GET | `/draft` | `Draft` |
 | GET | `/assistant/usage` | `AssistantUsageSummary` (resolved member only; read-only) |
 | POST | `/draft/prompt` | `DraftResponse` |
@@ -113,14 +124,16 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 | POST | `/transfer-requests/:id/decline` | `DecisionResponse` |
 | POST | `/transfer-requests/:id/cancel` | `DecisionResponse` |
 | POST | `/transfers/:id/reverse` | `TransferRequestRecord` |
-| GET | `/household/members` | `Member[]` |
+| GET | `/household/members` | `Member[]` (shared-token-only bootstrap allowed) |
 | GET | `/household/accounts?member_id=` | `HouseholdAccountView` |
 | GET | `/household/assignments` | `AssignmentView` |
 | POST | `/household/assignments/propose` | `AssignmentView` |
 | POST | `/household/assignments/confirm` | `OkResponse` |
 
-Frontend sends the member headers on every request when `VITE_PAISA_HOUSEHOLD_ENABLED === "true"`;
-member id/token come from `localStorage` keys `paisa.memberId` and `paisa.memberToken`.
+Frontend detects household mode from `/api/health`, verifies the token against
+`/api/household/members`, then persists the selected `paisa.memberId` / `paisa.memberToken` session.
+Data requests send both headers only after a session exists; there is no Member 1 or build-env
+fallback. Reversal capability fields are deferred to P1.1 and batch/saver attribution to P2.3.
 
 ## Save semantics
 
