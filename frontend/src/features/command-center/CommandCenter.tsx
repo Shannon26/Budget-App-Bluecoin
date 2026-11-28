@@ -25,6 +25,7 @@ interface CommandCenterProps {
   refresh: () => Promise<void>;
   onMessage: (message: string, error?: boolean) => void;
   onOpenLedger: (entryId?: number) => void;
+  onOpenAccountHistory: (accountId: number) => void;
   onOpenOverview: () => void;
 }
 
@@ -53,6 +54,7 @@ export default function CommandCenter({
   refresh,
   onMessage,
   onOpenLedger,
+  onOpenAccountHistory,
   onOpenOverview,
 }: CommandCenterProps) {
   const { currentMember, pendingIncomingRequests } = useMemberContext();
@@ -363,6 +365,7 @@ export default function CommandCenter({
         onBack={() => onScreen("command-center")}
         onMessage={onMessage}
         refresh={refresh}
+        onAccountHistory={onOpenAccountHistory}
       />
     );
   }

@@ -238,3 +238,17 @@ test("a failed prompt keeps the text and manual save still works", async ({
     page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Recovered entry" }),
   ).toHaveCount(1);
 });
+
+test("accounts is main navigation and single-member mode hides household clutter", async ({ page, request }) => {
+  const accountName = `CC accounts ${Date.now()}`;
+  const accountId = await createAccount(request, accountName);
+  await page.goto("/");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("nav-accounts")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("cc-accounts")).toBeVisible();
+  await expect(page.getByTestId("cc-account-owner-select")).toHaveCount(0);
+  await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
+  await expect(page.locator(".cc-account-list")).toContainText(accountName);
+  await page.getByTestId(`cc-account-history-${accountId}`).click();
+  await expect(page.locator(".ledger-heading h2")).toHaveText(accountName);
+});

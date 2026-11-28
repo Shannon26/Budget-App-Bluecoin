@@ -15,6 +15,7 @@ interface AccountsViewProps {
   onBack: () => void;
   onMessage: (message: string, error?: boolean) => void;
   refresh: () => Promise<void>;
+  onAccountHistory: (accountId: number) => void;
 }
 
 export default function AccountsView({
@@ -22,15 +23,16 @@ export default function AccountsView({
   onBack,
   onMessage,
   refresh,
+  onAccountHistory,
 }: AccountsViewProps) {
-  const { currentMember } = useMemberContext();
+  const { currentMember, householdEnabled } = useMemberContext();
   const myId = currentMember?.id ?? 0;
   const defaultMembers: Member[] = currentMember ? [currentMember] : [];
   const [members, setMembers] = useState<Member[]>(defaultMembers);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<HouseholdAccountView | null>(null);
   const [assignments, setAssignments] = useState<AssignmentView | null>(null);
-  const [ownerChoices, setOwnerChoices] = useState<Record<number, number>>({});
+  const [ownerChoices, setOwnerChoices] = useState<Record<number, number | "">>({});
   const [confirmIds, setConfirmIds] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,14 +65,13 @@ export default function AccountsView({
         const result = await api.householdAssignments();
         if (!current) return;
         setAssignments(result);
-        const choices: Record<number, number> = {};
+        const choices: Record<number, number | ""> = {};
         const toConfirm: number[] = [];
         for (const row of result.accounts) {
-          const choice = row.proposed_owner_member_id ?? row.current_owner_member_id ?? row.confirmed_owner_member_id;
+          if (row.current_owner_member_id != null || row.confirmed_owner_member_id != null) continue;
+          const choice = row.proposed_owner_member_id;
           if (choice !== null && choice !== undefined) choices[row.account_id] = choice;
-          if (row.proposed_owner_member_id !== null && row.proposed_owner_member_id !== undefined) {
-            toConfirm.push(row.account_id);
-          }
+          if (choice !== null && choice !== undefined) toConfirm.push(row.account_id);
         }
         setOwnerChoices(choices);
         setConfirmIds(toConfirm);
@@ -87,18 +88,32 @@ export default function AccountsView({
 
   const readOnly = selectedId !== null;
   const owner = view?.owner ?? currentMember ?? { id: myId, name: "You", is_designated: false };
+  const unassignedAssignments = (assignments?.accounts ?? []).filter(
+    (row) => row.current_owner_member_id == null && row.confirmed_owner_member_id == null,
+  );
+  const showAssignmentReview =
+    householdEnabled &&
+    selectedId === null &&
+    Boolean(currentMember?.is_designated) &&
+    Boolean(assignments?.can_assign) &&
+    unassignedAssignments.length > 0;
+  const validProposalCount = unassignedAssignments.filter((row) => {
+    const choice = ownerChoices[row.account_id];
+    return typeof choice === "number" && choice > 0;
+  }).length;
 
   async function submitAssignments(kind: "propose" | "confirm") {
     if (!assignments) return;
     setBusy(true);
     setError(null);
     try {
-      const selections: AssignmentSelection[] = assignments.accounts
-        .filter((row) => (kind === "confirm" ? confirmIds.includes(row.account_id) : ownerChoices[row.account_id] !== undefined))
-        .map((row) => ({
-          account_id: row.account_id,
-          owner_member_id: ownerChoices[row.account_id] ?? myId,
-        }));
+      const selections: AssignmentSelection[] = [];
+      for (const row of unassignedAssignments) {
+        const choice = ownerChoices[row.account_id];
+        if (typeof choice !== "number" || choice <= 0) continue;
+        if (kind === "confirm" && !confirmIds.includes(row.account_id)) continue;
+        selections.push({ account_id: row.account_id, owner_member_id: choice });
+      }
       if (kind === "propose") {
         setAssignments(await api.proposeAssignments(selections));
         onMessage(`Proposed ${selections.length} assignment${selections.length === 1 ? "" : "s"}.`);
@@ -124,7 +139,11 @@ export default function AccountsView({
           ← Command Center
         </button>
         <h1>Accounts</h1>
-        <p className="cc-lede">My accounts is the default view. Switch members explicitly to view their saved accounts.</p>
+        <p className="cc-lede">
+          {householdEnabled
+            ? "My accounts is the default view. Switch members explicitly to view their saved accounts."
+            : "Your saved accounts and their current balances."}
+        </p>
       </div>
 
       {error && (
@@ -133,6 +152,7 @@ export default function AccountsView({
         </div>
       )}
 
+      {householdEnabled && (
       <div className="cc-account-owner-bar">
         <label className="cc-field-label" htmlFor="cc-owner-select">
           View
@@ -159,6 +179,7 @@ export default function AccountsView({
           {owner.is_designated ? " · designated member" : ""}
         </p>
       </div>
+      )}
 
       {readOnly && (
         <p className="cc-readonly" data-testid="cc-account-readonly" role="note">
@@ -179,11 +200,19 @@ export default function AccountsView({
               Opened with {formatMinor(account.opening_balance_minor, account.currency)} ·{" "}
               {account.account_type}
             </small>
+            <button
+              className="text-button"
+              data-testid={`cc-account-history-${account.id}`}
+              type="button"
+              onClick={() => onAccountHistory(account.id)}
+            >
+              View history →
+            </button>
           </article>
         ))}
       </div>
 
-      {assignments?.can_assign && (
+      {showAssignmentReview && (
         <section className="cc-assignment-review" data-testid="cc-assignment-review">
           <h2>Assignment review</h2>
           <p className="cc-field-hint">
@@ -191,7 +220,7 @@ export default function AccountsView({
             Confirmed ownership cannot change later.
           </p>
           <ul className="cc-assignment-list">
-            {assignments.accounts.map((row) => (
+            {unassignedAssignments.map((row) => (
               <li key={row.account_id}>
                 <label className="cc-assignment-row">
                   <input
@@ -215,7 +244,7 @@ export default function AccountsView({
                     onChange={(event) =>
                       setOwnerChoices((current) => ({
                         ...current,
-                        [row.account_id]: Number(event.target.value),
+                        [row.account_id]: event.target.value === "" ? "" : Number(event.target.value),
                       }))
                     }
                   >
@@ -235,7 +264,7 @@ export default function AccountsView({
               className="cc-button"
               data-testid="cc-assignment-propose"
               type="button"
-              disabled={busy}
+              disabled={busy || validProposalCount === 0}
               onClick={() => void submitAssignments("propose")}
             >
               Propose assignments

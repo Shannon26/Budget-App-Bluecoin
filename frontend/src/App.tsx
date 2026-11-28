@@ -275,12 +275,24 @@ export default function App() {
       <nav className="main-nav" aria-label="Main navigation">
         <button
           data-testid="nav-command-center"
-          className={activeTab === "command-center" || activeTab === "review" || activeTab === "transfer-review" || activeTab === "accounts" ? "active" : ""}
+          className={activeTab === "command-center" || activeTab === "review" || activeTab === "transfer-review" ? "active" : ""}
           aria-current={activeTab === "command-center" ? "page" : undefined}
           type="button"
           onClick={() => setActiveTab("command-center")}
         >
           Command Center
+        </button>
+        <button
+          data-testid="nav-accounts"
+          className={activeTab === "accounts" ? "active" : ""}
+          aria-current={activeTab === "accounts" ? "page" : undefined}
+          type="button"
+          onClick={() => {
+            setHistoryAccountId(null);
+            setActiveTab("accounts");
+          }}
+        >
+          Accounts
         </button>
         <button
           data-testid="nav-overview"
@@ -418,6 +430,10 @@ export default function App() {
             refresh={refresh}
             onMessage={onMessage}
             onOpenLedger={() => setActiveTab("ledger")}
+            onOpenAccountHistory={(accountId) => {
+              setHistoryAccountId(accountId);
+              setActiveTab("ledger");
+            }}
             onOpenOverview={() => setActiveTab("overview")}
           />
         )}

@@ -104,8 +104,8 @@ test.beforeEach(async ({ request }) => {
 });
 
 test("clean browser uses token-first profile selection and refreshes member-owned drafts", async ({ page, request }) => {
-  await createAccount(request, 1, "Profile A account");
-  await createAccount(request, 2, "Profile B account");
+  const accountAId = await createAccount(request, 1, "Profile A account");
+  const accountBId = await createAccount(request, 2, "Profile B account");
   await seedDraft(request, 1, "profile-a-draft", "Member A private draft");
   await seedDraft(request, 2, "profile-b-draft", "Member B private draft");
 
@@ -141,10 +141,20 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   await expect(page.getByTestId("cc-review-row")).not.toContainText("Member B private draft");
   await page.locator(".cc-back").click();
 
-  await page.locator(".cc-secondary-links button").filter({ hasText: "Accounts" }).click();
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("nav-accounts")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("cc-account-owner")).toHaveText("Member A");
   await expect(page.locator(".cc-account-list")).toContainText("Profile A account");
   await expect(page.locator(".cc-account-list")).not.toContainText("Profile B account");
+  await expect(page.getByTestId(`cc-account-history-${accountAId}`)).toBeVisible();
+  await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
+  await page.getByTestId("cc-account-owner-select").selectOption("2");
+  await expect(page.getByTestId("cc-account-readonly")).toBeVisible();
+  await expect(page.locator(".cc-account-list")).toContainText("Profile B account");
+  await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
+  await page.getByTestId(`cc-account-history-${accountBId}`).click();
+  await expect(page.locator(".ledger-heading h2")).toHaveText("Profile B account");
+  await expect(page.getByTestId(`cc-account-history-${accountAId}`)).toHaveCount(0);
 
   await page.evaluate(() => {
     localStorage.removeItem("paisa.memberId");
@@ -154,6 +164,50 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   await page.reload();
   await expect(page.getByRole("dialog", { name: "Sign in to Paisa" })).toBeVisible();
   expect(requests.slice(requestCountBeforeReload).some((url) => url.endsWith("/api/state"))).toBe(false);
+});
+
+test("assignment review only exposes unassigned accounts and never proposes member zero", async ({ page }) => {
+  await page.route("**/api/household/assignments", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      json: {
+        can_assign: true,
+        accounts: [
+          { account_id: 9001, account_name: "Unassigned legacy", current_owner_member_id: null, proposed_owner_member_id: null, confirmed_owner_member_id: null },
+          { account_id: 9002, account_name: "Confirmed legacy", current_owner_member_id: 1, proposed_owner_member_id: 1, confirmed_owner_member_id: 1 },
+        ],
+      },
+    });
+  });
+  let proposal: { proposals: Array<{ account_id: number; owner_member_id: number }> } | null = null;
+  await page.route("**/api/household/assignments/propose", async (route) => {
+    proposal = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      json: {
+        can_assign: true,
+        accounts: [
+          { account_id: 9001, account_name: "Unassigned legacy", current_owner_member_id: null, proposed_owner_member_id: 2, confirmed_owner_member_id: null },
+        ],
+      },
+    });
+  });
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-assignment-review")).toBeVisible();
+  await expect(page.getByTestId("cc-assignment-select")).toHaveCount(1);
+  await expect(page.getByTestId("cc-assignment-review")).not.toContainText("Confirmed legacy");
+  await page.getByTestId("cc-assignment-owner-9001").selectOption("");
+  await expect(page.getByTestId("cc-assignment-propose")).toBeDisabled();
+  await page.getByTestId("cc-assignment-owner-9001").selectOption("2");
+  await expect(page.getByTestId("cc-assignment-propose")).toBeEnabled();
+  await page.getByTestId("cc-assignment-propose").click();
+  expect(proposal).toEqual({ proposals: [{ account_id: 9001, owner_member_id: 2 }] });
+  await page.getByTestId("cc-account-owner-select").selectOption("2");
+  await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
 });
 
 test("pending counts, approval timestamps, and reversal eligibility survive reopening", async ({ page, request }) => {
