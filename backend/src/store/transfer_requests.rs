@@ -180,8 +180,13 @@ impl Store {
         let note = Store::clean_note(Some(input.note))?;
         let name = Store::clean_name(input.name, &note, "Transfer")?;
 
-        Store::load_account(&mut *executor, input.source_account_id).await?;
-        Store::load_account(&mut *executor, input.destination_account_id).await?;
+        let source = Store::load_account(&mut *executor, input.source_account_id).await?;
+        let destination = Store::load_account(&mut *executor, input.destination_account_id).await?;
+        if source.currency != destination.currency {
+            return Err(AppError::Conflict(
+                "cross-currency transfers are not supported in this milestone".to_string(),
+            ));
+        }
 
         // The batch path does not know whether household enforcement is on, so
         // validate ownership whenever an account has an assigned owner.

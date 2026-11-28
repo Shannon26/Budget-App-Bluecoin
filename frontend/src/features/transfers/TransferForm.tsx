@@ -78,6 +78,9 @@ export default function TransferForm({
               {selectableAccounts.map((account) => (
                 <option key={account.id} value={account.id}>
                   {account.name}
+                  {!account.can_write && account.owner_member_id !== null
+                    ? ` (${forms.accountOwnerName(account)} · requires approval)`
+                    : ""}
                 </option>
               ))}
             </select>
@@ -122,23 +125,36 @@ export default function TransferForm({
           testIdPrefix="transfer-label"
           disabled={forms.submitting}
         />
-        <label className="check-label">
-          <input
-            type="checkbox"
-            checked={forms.transferReconciled}
-            onChange={(event) => forms.setTransferReconciled(event.target.checked)}
-          />
-          Reconciled
-        </label>
+        {forms.transferRequiresApproval ? (
+          <p className="field-hint" data-testid="transfer-reconciled-hint">
+            Reconciled status is set after approval
+          </p>
+        ) : (
+          <label className="check-label">
+            <input
+              data-testid="transfer-reconciled"
+              type="checkbox"
+              checked={forms.transferReconciled}
+              onChange={(event) => forms.setTransferReconciled(event.target.checked)}
+            />
+            Reconciled
+          </label>
+        )}
         <button
           className="primary-button transfer-button"
           data-testid="submit-transfer"
           disabled={forms.submitting || writableAccounts.length === 0 || selectableAccounts.length < 2}
         >
-          {forms.submitting ? "Moving…" : "Complete transfer"}
+          {forms.submitting
+            ? "Submitting…"
+            : forms.transferRequiresApproval
+              ? "Submit transfer request"
+              : "Complete transfer"}
         </button>
         <p className="form-footnote">
-          Both sides are written atomically. Income and expense totals are untouched.
+          {forms.transferRequiresApproval
+            ? `The request stays pending until ${forms.transferApprovalOwnerName} approves it. Balances are unchanged until then.`
+            : "Both sides are written atomically. Income and expense totals are untouched."}
         </p>
       </form>
     </section>

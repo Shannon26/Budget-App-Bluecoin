@@ -82,6 +82,25 @@ export function useOverviewForms(
   const clearFieldsKey = `${TRANSACTION_CLEAR_FIELDS_KEY}${memberSuffix}`;
   const [submitting, setSubmitting] = useState(false);
   const transactionSubmission = useRef(false);
+  const [members, setMembers] = useState<Member[]>([]);
+
+  useEffect(() => {
+    if (!householdEnabled) {
+      setMembers([]);
+      return;
+    }
+    let current = true;
+    void api.householdMembers()
+      .then((next) => {
+        if (current) setMembers(next);
+      })
+      .catch(() => {
+        if (current) setMembers([]);
+      });
+    return () => {
+      current = false;
+    };
+  }, [currentMember?.id, householdEnabled]);
 
   const [accountName, setAccountName] = useState("");
   const [accountType, setAccountType] = useState("unclassified");
@@ -156,13 +175,6 @@ export function useOverviewForms(
     transferToSelection.current.initialized = true;
     setTransferToState(value);
   }, []);
-  const canSwapTransferAccounts =
-    !submitting && Boolean(transferFrom && transferTo && transferFrom !== transferTo);
-  const swapTransferAccounts = useCallback(() => {
-    if (!canSwapTransferAccounts) return;
-    setTransferFrom(transferTo);
-    setTransferTo(transferFrom);
-  }, [canSwapTransferAccounts, setTransferFrom, setTransferTo, transferFrom, transferTo]);
   const [transferAmount, setTransferAmount] = useState("");
   const [transferNote, setTransferNote] = useState("");
   const [transferDate, setTransferDate] = useState(localDateValue());
@@ -177,6 +189,39 @@ export function useOverviewForms(
     () => data.accounts.filter((account) => account.can_write && isAccountSelectable(account)),
     [data.accounts],
   );
+  const transferDestination = data.accounts.find(
+    (account) => `${account.id}` === transferTo,
+  );
+  const transferRequiresApproval = Boolean(
+    householdEnabled &&
+      transferDestination?.owner_member_id != null &&
+      transferDestination.owner_member_id !== currentMember?.id,
+  );
+  const accountOwnerName = useCallback(
+    (account: Account): string => {
+      if (account.owner_member_id === null) return "Unassigned";
+      return members.find((member) => member.id === account.owner_member_id)?.name ??
+        `Member ${account.owner_member_id}`;
+    },
+    [members],
+  );
+  const transferApprovalOwnerName = transferDestination
+    ? accountOwnerName(transferDestination)
+    : "the recipient";
+  const canSwapTransferAccounts =
+    !submitting &&
+    Boolean(transferFrom && transferTo && transferFrom !== transferTo) &&
+    writableAccounts.some((account) => `${account.id}` === transferFrom) &&
+    writableAccounts.some((account) => `${account.id}` === transferTo);
+  const swapTransferAccounts = useCallback(() => {
+    if (!canSwapTransferAccounts) return;
+    setTransferFrom(transferTo);
+    setTransferTo(transferFrom);
+  }, [canSwapTransferAccounts, setTransferFrom, setTransferTo, transferFrom, transferTo]);
+
+  useEffect(() => {
+    if (transferRequiresApproval) setTransferReconciled(false);
+  }, [transferRequiresApproval]);
 
   useEffect(() => {
     if (transactionAccountId) {
@@ -370,12 +415,12 @@ export function useOverviewForms(
       }
       if (!transferFrom || !transferTo) throw new Error("Choose both accounts");
       if (transferFrom === transferTo) throw new Error("Choose two different accounts");
-      await api.createTransfer({
+      const result = await api.createTransfer({
         from_account_id: Number(transferFrom),
         to_account_id: Number(transferTo),
         amount_minor: amountMinor,
         name: transferName,
-        reconciled: transferReconciled,
+        reconciled: transferRequiresApproval ? false : transferReconciled,
         note: transferNote,
         occurred_at: dateTimeValue(transferDate),
         labels: transferLabelIds,
@@ -385,7 +430,14 @@ export function useOverviewForms(
       setTransferNote("");
       setTransferReconciled(false);
       setTransferLabelIds([]);
-      onMessage("Transfer complete. Both balances updated; income and expenses did not change.");
+      if (result.status === "pending") {
+        setTransferFrom("");
+        setTransferTo("");
+        setTransferDate(localDateValue());
+        onMessage(`Transfer request #${result.pending_request_id} submitted for ${transferApprovalOwnerName}'s approval.`);
+      } else {
+        onMessage("Transfer complete. Both balances updated; income and expenses did not change.");
+      }
       await refresh();
     } catch (reason) {
       onMessage(reason instanceof Error ? reason.message : "Could not complete transfer", true);
@@ -450,6 +502,9 @@ export function useOverviewForms(
     setTransferFrom,
     transferTo,
     setTransferTo,
+    transferRequiresApproval,
+    transferApprovalOwnerName,
+    accountOwnerName,
     canSwapTransferAccounts,
     swapTransferAccounts,
     transferAmount,

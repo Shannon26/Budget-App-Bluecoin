@@ -108,6 +108,86 @@ impl Store {
         })
     }
 
+    /// Post same-owner transfers immediately. When household enforcement is on
+    /// and the destination belongs to another member, create a pending request
+    /// in the same serialized transaction instead. Pending requests never write
+    /// ledger entries or change balances; approval applies their labels and
+    /// posts both legs with `reconciled = false`.
+    pub async fn create_transfer_or_request(
+        &self,
+        request: TransferRequest,
+        member_id: i64,
+        enforce: bool,
+    ) -> AppResult<TransferCreateResponse> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::ensure_account_write_in(
+            &mut *transaction,
+            enforce,
+            member_id,
+            request.from_account_id,
+        )
+        .await?;
+        let destination_owner = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT owner_member_id FROM accounts WHERE id = ?",
+        )
+        .bind(request.to_account_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound(format!("account {} was not found", request.to_account_id))
+        })?;
+        let source = Store::load_account(&mut *transaction, request.from_account_id).await?;
+        let destination = Store::load_account(&mut *transaction, request.to_account_id).await?;
+        if source.currency != destination.currency {
+            return Err(AppError::Conflict(
+                "cross-currency transfers are not supported in this milestone".to_string(),
+            ));
+        }
+
+        if let Some(recipient_member_id) =
+            destination_owner.filter(|owner| enforce && *owner != member_id)
+        {
+            let occurred_at = Store::clean_timestamp(request.occurred_at.clone())?;
+            let requested_date = crate::date::date_only(&occurred_at).ok_or_else(|| {
+                AppError::BadRequest("occurred_at must have a valid calendar date".to_string())
+            })?;
+            let pending_request_id = crate::store::transfer_requests::create_request_in(
+                &mut transaction,
+                NewTransferRequest {
+                    source_account_id: request.from_account_id,
+                    destination_account_id: request.to_account_id,
+                    amount_minor: request.amount_minor,
+                    name: request.name.clone(),
+                    note: request.note.clone().unwrap_or_default(),
+                    requested_date,
+                    sender_member_id: member_id,
+                    recipient_member_id,
+                    source_batch_id: None,
+                    original_transfer_id: None,
+                    labels: request.labels.clone(),
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            return Ok(TransferCreateResponse::Pending {
+                pending_request_id,
+                status: "pending".to_string(),
+            });
+        }
+
+        Self::ensure_account_write_in(&mut *transaction, enforce, member_id, request.to_account_id)
+            .await?;
+        let id =
+            Self::write_transfer(&mut transaction, request.clone(), Some(member_id), None).await?;
+        transaction.commit().await?;
+        Ok(TransferCreateResponse::Posted(TransferResponse {
+            id,
+            from_account_id: request.from_account_id,
+            to_account_id: request.to_account_id,
+            amount_minor: request.amount_minor,
+        }))
+    }
+
     pub async fn update_transfer(&self, id: i64, request: TransferRequest) -> AppResult<()> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM transfers WHERE id = ?")

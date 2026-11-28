@@ -233,7 +233,8 @@ test("household and mine scopes update screens, permissions, preferences, and re
   await expect(page.locator(`[data-testid="account-${aId}"]`).getByRole("button", { name: "Edit account" })).toBeDisabled();
   expect(await page.getByTestId("transaction-account").locator("option").allTextContents()).not.toContain("Scope UI A · INR");
   expect(await page.getByTestId("transfer-from").locator("option").allTextContents()).not.toContain("Scope UI A");
-  expect(await page.getByTestId("transfer-to").locator("option").allTextContents()).toContain("Scope UI A");
+  const destinationLabels = await page.getByTestId("transfer-to").locator("option").allTextContents();
+  expect(destinationLabels.some((text) => text.startsWith("Scope UI A ("))).toBe(true);
   await page.getByTestId("scope-mine").click();
   await expect(page.getByTestId("total-balance")).toHaveText(formatMinor(mineBaseline + 365000));
   await expect(page.locator(".account-grid")).not.toContainText("Scope UI A");
@@ -282,6 +283,76 @@ test("household and mine scopes update screens, permissions, preferences, and re
   await expect(page.getByTestId("scope-household")).toBeVisible();
   await page.getByTestId("nav-budgets").click();
   await expect(page.getByTestId("scope-household")).toHaveCount(0);
+});
+
+test("Overview submits cross-member transfers for approval with labels and no balance change", async ({ page, request }) => {
+  const sourceId = await createAccount(request, 1, "Overview request source");
+  const destinationId = await createAccount(request, 2, "Overview request destination");
+  const labelResponse = await request.post("/api/labels", {
+    headers: headers(1),
+    data: { name: "Overview request label" },
+  });
+  expect(labelResponse.ok()).toBeTruthy();
+  const labelId = (await labelResponse.json()).id as number;
+
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-overview").click();
+  await page.getByTestId("transfer-from").selectOption(String(sourceId));
+  await page.getByTestId("transfer-to").selectOption(String(destinationId));
+  await expect(
+    page.getByTestId("transfer-to").locator(`option[value="${destinationId}"]`),
+  ).toHaveText("Overview request destination (Member B · requires approval)");
+  await expect(page.getByTestId("transfer-reconciled")).toHaveCount(0);
+  await expect(page.getByTestId("transfer-reconciled-hint")).toHaveText(
+    "Reconciled status is set after approval",
+  );
+  await expect(page.getByTestId(`transfer-label-${labelId}`)).toBeEnabled();
+  await page.getByTestId(`transfer-label-${labelId}`).check();
+  await page.getByTestId("transfer-name").fill("Overview request transfer");
+  await page.getByTestId("transfer-amount").fill("50");
+  await page.getByTestId("transfer-note").fill("Approval note");
+  await page.getByTestId("submit-transfer").click();
+
+  await expect(page.locator(".message-success")).toContainText(
+    /Transfer request #\d+ submitted for Member B's approval\./,
+  );
+  await expect(page.getByTestId("transfer-name")).toHaveValue("");
+  await expect(page.getByTestId("transfer-amount")).toHaveValue("");
+  await expect(page.getByTestId("transfer-note")).toHaveValue("");
+  await expect(page.getByTestId("transfer-from")).toHaveValue("");
+  await expect(page.getByTestId("transfer-to")).toHaveValue("");
+  await expect(page.getByTestId(`transfer-label-${labelId}`)).not.toBeChecked();
+
+  const beforeApproval = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(beforeApproval.accounts.find((account: { id: number }) => account.id === sourceId).balance_minor).toBe(100000);
+  expect(beforeApproval.accounts.find((account: { id: number }) => account.id === destinationId).balance_minor).toBe(100000);
+  const outgoing = await (await request.get("/api/transfer-requests", { headers: headers(1) })).json();
+  const pending = outgoing.outgoing.find((item: { name: string; status: string }) => item.name === "Overview request transfer" && item.status === "pending");
+  expect(pending).toBeTruthy();
+  expect(pending.labels.map((label: { id: number }) => label.id)).toContain(labelId);
+  const beforeLedger = await (await request.get("/api/ledger", { headers: headers(1) })).json();
+  expect(beforeLedger.entries.some((entry: { name: string }) => entry.name === "Overview request transfer")).toBe(false);
+
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
+  await page.getByTestId("cc-transfer-badge").click();
+  const incomingCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Overview request transfer" });
+  await expect(incomingCard).toContainText("pending");
+  await incomingCard.getByTestId("cc-approve").click();
+  await expect(incomingCard).toContainText("approved");
+
+  const decided = await (await request.get("/api/transfer-requests", { headers: headers(1) })).json();
+  const approved = decided.outgoing.find((item: { name: string; status: string }) => item.name === "Overview request transfer" && item.status === "approved");
+  expect(approved.labels.map((label: { id: number }) => label.id)).toContain(labelId);
+  const afterApproval = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(afterApproval.accounts.find((account: { id: number }) => account.id === sourceId).balance_minor).toBe(95000);
+  expect(afterApproval.accounts.find((account: { id: number }) => account.id === destinationId).balance_minor).toBe(105000);
+  const afterLedger = await (await request.get("/api/ledger", { headers: headers(1) })).json();
+  const posted = afterLedger.entries.find((entry: { name: string }) => entry.name === "Overview request transfer");
+  expect(posted.reconciled).toBe(false);
+  expect(posted.labels.map((label: { id: number }) => label.id)).toContain(labelId);
 });
 
 test("personal aliases are member-scoped and clear from Accounts", async ({ page, request }) => {

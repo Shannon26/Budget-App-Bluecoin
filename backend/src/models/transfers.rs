@@ -24,3 +24,13 @@ pub struct TransferResponse {
     pub to_account_id: i64,
     pub amount_minor: i64,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum TransferCreateResponse {
+    Posted(TransferResponse),
+    Pending {
+        pending_request_id: i64,
+        status: String,
+    },
+}

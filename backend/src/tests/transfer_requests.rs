@@ -478,3 +478,134 @@ async fn competing_reversal_approvals_post_only_one_reversal() {
     .unwrap();
     assert_eq!(approved, 1);
 }
+
+#[tokio::test]
+async fn overview_cross_member_transfer_is_pending_and_approval_applies_labels() {
+    let (app, pool, _directory) = setup_household().await;
+    let source = owned_account(&app, 1, "Overview sender", 500000).await;
+    let same_owner = owned_account(&app, 1, "Overview savings", 100000).await;
+    let destination = owned_account(&app, 2, "Overview recipient", 100000).await;
+    let (status, label) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/labels",
+        json!({ "name": "Overview shared" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{label}");
+    let label_id = label["id"].as_i64().unwrap();
+
+    // The ordinary same-owner path remains an immediate atomic posting.
+    let (status, posted) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/transfers",
+        json!({
+            "from_account_id": source,
+            "to_account_id": same_owner,
+            "amount_minor": 1000,
+            "name": "Overview same-owner",
+            "reconciled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+    assert!(posted["id"].is_i64());
+    assert!(posted.get("pending_request_id").is_none());
+
+    let before = get_as(&app, 1, "/api/state").await.1;
+    assert_eq!(balance_of(&before, "Overview sender"), 499000);
+    assert_eq!(balance_of(&before, "Overview recipient"), 100000);
+
+    let (status, pending) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/transfers",
+        json!({
+            "from_account_id": source,
+            "to_account_id": destination,
+            "amount_minor": 2500,
+            "name": "Overview cross-member",
+            "note": "Sender note",
+            "reconciled": true,
+            "occurred_at": "2026-11-29T13:14:15",
+            "labels": [label_id]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{pending}");
+    assert_eq!(pending["status"], "pending");
+    let request_id = pending["pending_request_id"].as_i64().unwrap();
+    assert!(pending.get("id").is_none());
+
+    let unchanged = get_as(&app, 1, "/api/state").await.1;
+    assert_eq!(balance_of(&unchanged, "Overview sender"), 499000);
+    assert_eq!(balance_of(&unchanged, "Overview recipient"), 100000);
+    let (status, ledger) = get_as(&app, 1, "/api/ledger").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["name"] != "Overview cross-member"));
+
+    let (status, outgoing) = get_as(&app, 1, "/api/transfer-requests").await;
+    assert_eq!(status, StatusCode::OK, "{outgoing}");
+    let request = outgoing["outgoing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["id"] == request_id)
+        .unwrap();
+    assert_eq!(request["status"], "pending");
+    assert_eq!(request["requested_date"], "2026-11-29");
+    assert_eq!(request["labels"][0]["id"], label_id);
+    let recipient_state = get_as(&app, 2, "/api/state").await.1;
+    assert_eq!(recipient_state["pending_incoming_requests"], 1);
+
+    let (status, decision) = send_json_as(
+        &app,
+        2,
+        "POST",
+        &format!("/api/transfer-requests/{request_id}/approve"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{decision}");
+    assert_eq!(decision["request"]["labels"][0]["id"], label_id);
+    let transfer_id = decision["posted_transfer_id"].as_i64().unwrap();
+    let reconciled_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM entries WHERE transfer_id = ? AND reconciled = 1",
+    )
+    .bind(transfer_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reconciled_count, 0);
+    let attached_labels = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM transfer_labels WHERE transfer_id = ? AND label_id = ?",
+    )
+    .bind(transfer_id)
+    .bind(label_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attached_labels, 1);
+    let saver_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM entries WHERE transfer_id = ? AND saved_by_member_id = 2",
+    )
+    .bind(transfer_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saver_count, 2);
+
+    let after = get_as(&app, 1, "/api/state").await.1;
+    assert_eq!(balance_of(&after, "Overview sender"), 496500);
+    assert_eq!(balance_of(&after, "Overview recipient"), 102500);
+    assert_eq!(after["totals"]["income_minor"], 0);
+    assert_eq!(after["totals"]["expense_minor"], 0);
+}

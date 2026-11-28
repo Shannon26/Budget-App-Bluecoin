@@ -521,6 +521,21 @@ export interface AssistantProposal {
 
 export type RequestStatus = "pending" | "approved" | "declined" | "canceled";
 
+export type TransferCreateResponse =
+  | {
+      id: number;
+      from_account_id: number;
+      to_account_id: number;
+      amount_minor: number;
+      pending_request_id?: undefined;
+      status?: undefined;
+    }
+  | {
+      pending_request_id: number;
+      status: "pending";
+      id?: undefined;
+    };
+
 export interface TransferRequestRecord {
   id: number;
   source_account_id: number;

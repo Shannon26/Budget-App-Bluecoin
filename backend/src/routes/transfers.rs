@@ -10,22 +10,13 @@ pub(crate) async fn create_transfer(
     State(state): State<AppState>,
     member: MemberId,
     Json(request): Json<TransferRequest>,
-) -> AppResult<(StatusCode, Json<TransferResponse>)> {
-    let enforce = state.identity.household_enabled;
-    state
-        .store
-        .ensure_account_write(enforce, member.0, request.from_account_id)
-        .await?;
-    state
-        .store
-        .ensure_account_write(enforce, member.0, request.to_account_id)
-        .await?;
+) -> AppResult<(StatusCode, Json<TransferCreateResponse>)> {
     Ok((
         StatusCode::CREATED,
         Json(
             state
                 .store
-                .create_transfer_attributed(request, member.0)
+                .create_transfer_or_request(request, member.0, state.identity.household_enabled)
                 .await?,
         ),
     ))

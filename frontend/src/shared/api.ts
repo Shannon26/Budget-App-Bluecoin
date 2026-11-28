@@ -32,6 +32,7 @@ import type {
   SaveReceipt,
   SavedFilter,
   TransactionKind,
+  TransferCreateResponse,
   TransferRequestRecord,
   TransferRequestsResponse,
 } from "./types";
@@ -238,7 +239,7 @@ export const api = {
     occurred_at?: string;
     labels?: number[];
   }) =>
-    request<{ id: number }>("/transfers", {
+    request<TransferCreateResponse>("/transfers", {
       method: "POST",
       body: JSON.stringify(input),
     }),
