@@ -95,11 +95,29 @@ async function chooseProfile(page: Page, memberName: "Member A" | "Member B") {
 
 test.beforeEach(async ({ request }) => {
   for (const memberId of [1, 2]) {
-    const response = await request.post("/api/draft/discard", {
+    const draftResponse = await request.post("/api/draft/discard", {
       headers: headers(memberId),
       data: {},
     });
-    expect(response.ok()).toBeTruthy();
+    expect(draftResponse.ok()).toBeTruthy();
+    const requestsResponse = await request.get("/api/transfer-requests", {
+      headers: headers(memberId),
+    });
+    const requests = await requestsResponse.json();
+    for (const incoming of requests.incoming.filter((item: { status: string }) => item.status === "pending")) {
+      const response = await request.post(`/api/transfer-requests/${incoming.id}/decline`, {
+        headers: headers(memberId),
+        data: {},
+      });
+      expect(response.ok()).toBeTruthy();
+    }
+    for (const outgoing of requests.outgoing.filter((item: { status: string }) => item.status === "pending")) {
+      const response = await request.post(`/api/transfer-requests/${outgoing.id}/cancel`, {
+        headers: headers(memberId),
+        data: {},
+      });
+      expect(response.ok()).toBeTruthy();
+    }
   }
 });
 
@@ -166,6 +184,35 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   expect(requests.slice(requestCountBeforeReload).some((url) => url.endsWith("/api/state"))).toBe(false);
 });
 
+test("draft transfer hints, writable selection, and same-account validation match Save", async ({ page, request }) => {
+  const sourceId = await createAccount(request, 1, "Draft source");
+  const destinationId = await createAccount(request, 2, "Draft destination");
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("cc-add-manually").click();
+  await page.getByTestId("cc-row-edit").click();
+  await page.getByTestId("cc-edit-name").fill("Draft cross-member transfer");
+  await page.getByTestId("cc-edit-amount").fill("100");
+  await page.getByTestId("cc-edit-kind").selectOption("transfer");
+  expect(await page.getByTestId("cc-edit-account").locator("option").allTextContents()).not.toContain("Draft destination");
+  await page.getByTestId("cc-edit-account").selectOption(String(sourceId));
+  await page.getByTestId("cc-edit-to-account").selectOption(String(sourceId));
+  await page.getByTestId("cc-edit-save").click();
+  await expect(page.getByRole("alert")).toContainText("two different");
+  await page.getByTestId("cc-edit-to-account").selectOption(String(destinationId));
+  await page.getByTestId("cc-edit-save").click();
+  await expect(
+    page.getByTestId("cc-row-issue").filter({ hasText: "Pending approval after save" }),
+  ).toHaveCount(1);
+  expect(await page.getByTestId("cc-assign-account").locator("option").allTextContents()).not.toContain("Draft destination");
+  await expect(page.getByTestId("cc-save")).toBeEnabled();
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-pending")).toContainText("Request #");
+  const state = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(state.accounts.find((account: { id: number }) => account.id === sourceId).balance_minor).toBe(100000);
+  expect(state.accounts.find((account: { id: number }) => account.id === destinationId).balance_minor).toBe(100000);
+});
+
 test("assignment review only exposes unassigned accounts and never proposes member zero", async ({ page }) => {
   await page.route("**/api/household/assignments", async (route) => {
     await route.fulfill({
@@ -222,7 +269,9 @@ test("pending counts, approval timestamps, and reversal eligibility survive reop
   await page.getByTestId("cc-transfer-badge").click();
   await expect(page.getByRole("heading", { name: "Incoming · 1 pending" })).toBeVisible();
   await page.getByTestId("cc-approve").click();
-  await expect(page.getByTestId("cc-transfer-request")).toContainText("approved");
+  await expect(
+    page.getByTestId("cc-transfer-request").filter({ hasText: "Browser approval transfer" }),
+  ).toContainText("approved");
   await page.locator(".cc-back").click();
   await expect(page.getByTestId("cc-transfer-badge")).toContainText("0");
   expect(await approvalBalances(request)).toEqual({ source: 95000, destination: 105000 });

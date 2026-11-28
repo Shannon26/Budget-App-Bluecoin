@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::*;
 use chrono::Utc;
 use serde_json::Value;
-use sqlx::{Executor, Sqlite};
+use sqlx::{Executor, Sqlite, SqliteConnection};
 use std::collections::{HashMap, HashSet};
 
 fn now_string() -> String {
@@ -69,13 +69,20 @@ fn names_match(left: Option<&str>, right: &str) -> bool {
     left.is_some_and(|value| value.trim().eq_ignore_ascii_case(right.trim()))
 }
 
+fn push_row_issue(row: &mut DraftRow, issue: &str) {
+    if !row.issues.iter().any(|existing| existing == issue) {
+        row.issues.push(issue.to_string());
+    }
+}
+
 fn source_uses_new_account(row: &DraftRow, new_row_id: &str, new_name: &str) -> bool {
     row.proposed_row_id.as_deref() == Some(new_row_id)
         || names_match(row.account_name.as_deref(), new_name)
 }
 
-fn destination_uses_new_account(row: &DraftRow, new_name: &str) -> bool {
-    names_match(row.to_account_name.as_deref(), new_name)
+fn destination_uses_new_account(row: &DraftRow, new_row_id: &str, new_name: &str) -> bool {
+    row.to_proposed_row_id.as_deref() == Some(new_row_id)
+        || names_match(row.to_account_name.as_deref(), new_name)
 }
 
 impl Store {
@@ -196,9 +203,165 @@ impl Store {
         }
     }
 
-    async fn read_draft(&self, member_id: i64) -> AppResult<Draft> {
+    async fn refresh_draft_rows_in(
+        executor: &mut SqliteConnection,
+        member_id: i64,
+        enforce: bool,
+        rows: &mut [DraftRow],
+    ) -> AppResult<()> {
+        let new_account_ids = rows
+            .iter()
+            .filter(|row| row.kind == DraftRowKind::NewAccount)
+            .map(|row| row.row_id.clone())
+            .collect::<HashSet<_>>();
+        let categories = sqlx::query_as::<_, (i64, String, Option<String>)>(
+            "SELECT id, kind, archived_at FROM categories",
+        )
+        .fetch_all(&mut *executor)
+        .await?
+        .into_iter()
+        .map(|(id, kind, archived_at)| (id, (kind, archived_at.is_some())))
+        .collect::<HashMap<_, _>>();
+        let owners =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&mut *executor)
+                .await?
+                .into_iter()
+                .collect::<HashMap<_, _>>();
+        let mut names = HashMap::<String, Vec<i64>>::new();
+        for (id, name) in sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM accounts")
+            .fetch_all(&mut *executor)
+            .await?
+        {
+            names
+                .entry(name.trim().to_lowercase())
+                .or_default()
+                .push(id);
+        }
+        let endpoint_identity = |id: Option<i64>, proposed: Option<&str>, name: Option<&str>| {
+            if let Some(id) = id {
+                return Some(format!("id:{id}"));
+            }
+            if let Some(proposed) = proposed {
+                return new_account_ids
+                    .contains(proposed)
+                    .then(|| format!("proposed:{proposed}"));
+            }
+            let normalized = name?.trim().to_lowercase();
+            let ids = names.get(&normalized)?;
+            if ids.len() == 1 {
+                Some(format!("id:{}", ids[0]))
+            } else {
+                Some(format!("name:{normalized}"))
+            }
+        };
+        let endpoint_owner = |id: Option<i64>, proposed: Option<&str>, name: Option<&str>| {
+            if let Some(id) = id {
+                return owners.get(&id).copied().flatten();
+            }
+            if let Some(proposed) = proposed {
+                return new_account_ids.contains(proposed).then_some(member_id);
+            }
+            let ids = name.and_then(|name| names.get(&name.trim().to_lowercase()))?;
+            (ids.len() == 1)
+                .then(|| owners.get(&ids[0]).copied().flatten())
+                .flatten()
+        };
+        for row in rows {
+            row.refresh_issues();
+            if row.kind == DraftRowKind::NewAccount {
+                row.account_id = None;
+                row.account_name = None;
+                row.to_account_id = None;
+                row.to_account_name = None;
+                row.to_proposed_row_id = None;
+                row.proposed_row_id = None;
+                row.category_id = None;
+                row.amount_minor = None;
+            }
+            if row.kind != DraftRowKind::NewAccount {
+                if row
+                    .proposed_row_id
+                    .as_deref()
+                    .is_some_and(|id| !new_account_ids.contains(id))
+                {
+                    push_row_issue(row, "The proposed sending account was not created");
+                }
+                if row.kind == DraftRowKind::Transfer
+                    && row
+                        .to_proposed_row_id
+                        .as_deref()
+                        .is_some_and(|id| !new_account_ids.contains(id))
+                {
+                    push_row_issue(row, "The proposed receiving account was not created");
+                }
+                if let Some(category_id) = row.category_id {
+                    let valid = categories
+                        .get(&category_id)
+                        .is_some_and(|(kind, archived)| {
+                            !archived
+                                && *kind
+                                    == match row.kind {
+                                        DraftRowKind::Income => "income",
+                                        DraftRowKind::Expense => "expense",
+                                        _ => "",
+                                    }
+                        });
+                    if !valid {
+                        push_row_issue(row, "Choose an active category matching this entry type");
+                    }
+                }
+            }
+            if row.kind == DraftRowKind::Transfer {
+                let source_identity = endpoint_identity(
+                    row.account_id,
+                    row.proposed_row_id.as_deref(),
+                    row.account_name.as_deref(),
+                );
+                let destination_identity = endpoint_identity(
+                    row.to_account_id,
+                    row.to_proposed_row_id.as_deref(),
+                    row.to_account_name.as_deref(),
+                );
+                if source_identity.is_some()
+                    && source_identity == destination_identity
+                    && !row
+                        .issues
+                        .iter()
+                        .any(|issue| issue == "Choose two different transfer accounts")
+                {
+                    push_row_issue(row, "Choose two different transfer accounts");
+                }
+                let source_owner = endpoint_owner(
+                    row.account_id,
+                    row.proposed_row_id.as_deref(),
+                    row.account_name.as_deref(),
+                );
+                let destination_owner = endpoint_owner(
+                    row.to_account_id,
+                    row.to_proposed_row_id.as_deref(),
+                    row.to_account_name.as_deref(),
+                );
+                row.transfer_request = enforce
+                    && source_owner == Some(member_id)
+                    && destination_owner.is_some_and(|owner| owner != member_id);
+            } else {
+                row.transfer_request = false;
+            }
+            row.status = if row.issues.is_empty() {
+                DraftRowStatus::Ready
+            } else {
+                DraftRowStatus::NeedsInput
+            };
+        }
+        Ok(())
+    }
+
+    async fn read_draft(&self, member_id: i64, enforce: bool) -> AppResult<Draft> {
         let meta = Self::draft_meta_in(&self.pool, member_id).await?;
-        let rows = Self::draft_rows_in(&self.pool, member_id).await?;
+        let mut rows = Self::draft_rows_in(&self.pool, member_id).await?;
+        let mut connection = self.pool.acquire().await?;
+        Self::refresh_draft_rows_in(&mut connection, member_id, enforce, &mut rows).await?;
         let prompts = Self::draft_prompts_in(&self.pool, member_id).await?;
         Ok(Self::draft_from_parts(member_id, meta, rows, prompts))
     }
@@ -264,14 +427,19 @@ impl Store {
 
     /// Always returns a draft. A member without one gets a fresh revision-0
     /// draft dated with the current calendar day.
-    pub async fn load_draft(&self, member_id: i64) -> AppResult<Draft> {
+    pub async fn load_draft(&self, member_id: i64, enforce: bool) -> AppResult<Draft> {
         let local_date = today_string();
         Self::ensure_draft_in(&self.pool, member_id, &local_date).await?;
-        self.read_draft(member_id).await
+        self.read_draft(member_id, enforce).await
     }
 
     /// Insert or replace one row by `(member_id, row_id)` and bump the revision.
-    pub async fn upsert_row(&self, member_id: i64, mut row: DraftRow) -> AppResult<Draft> {
+    pub async fn upsert_row(
+        &self,
+        member_id: i64,
+        mut row: DraftRow,
+        enforce: bool,
+    ) -> AppResult<Draft> {
         let local_date = today_string();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::ensure_draft_in(&mut *tx, member_id, &local_date).await?;
@@ -299,18 +467,36 @@ impl Store {
             };
         }
         row.refresh_issues();
-        Self::write_row_in(&mut *tx, member_id, &row, &now_string()).await?;
+        let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|existing| existing.row_id == row.row_id)
+        {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+        rows.sort_by(|left, right| left.ordinal.cmp(&right.ordinal));
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        let now = now_string();
+        for stored in &rows {
+            Self::write_row_in(&mut *tx, member_id, stored, &now).await?;
+        }
         Self::bump_revision_in(&mut *tx, member_id).await?;
 
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
-        let rows = Self::draft_rows_in(&mut *tx, member_id).await?;
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
         let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
         tx.commit().await?;
         Ok(draft)
     }
 
-    pub async fn remove_row(&self, member_id: i64, row_id: &str) -> AppResult<Draft> {
+    pub async fn remove_row(
+        &self,
+        member_id: i64,
+        row_id: &str,
+        enforce: bool,
+    ) -> AppResult<Draft> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query("DELETE FROM draft_rows WHERE member_id = ? AND row_id = ?")
             .bind(member_id)
@@ -321,7 +507,14 @@ impl Store {
             Self::bump_revision_in(&mut *tx, member_id).await?;
         }
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
-        let rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        if result.rows_affected() > 0 {
+            let now = now_string();
+            for stored in &rows {
+                Self::write_row_in(&mut *tx, member_id, stored, &now).await?;
+            }
+        }
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
         let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
         tx.commit().await?;
@@ -335,20 +528,23 @@ impl Store {
         member_id: i64,
         row_ids: &[String],
         account_id: i64,
+        enforce: bool,
     ) -> AppResult<Draft> {
-        Store::load_account(&self.pool, account_id).await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::ensure_account_write_in(&mut *tx, enforce, member_id, account_id).await?;
         let wanted: HashSet<&str> = row_ids.iter().map(String::as_str).collect();
-        let now = now_string();
         let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
         for row in &mut rows {
             if wanted.contains(row.row_id.as_str()) {
                 row.account_id = Some(account_id);
                 row.account_name = None;
                 row.proposed_row_id = None;
-                row.refresh_issues();
-                Self::write_row_in(&mut *tx, member_id, row, &now).await?;
             }
+        }
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        let now = now_string();
+        for row in &rows {
+            Self::write_row_in(&mut *tx, member_id, row, &now).await?;
         }
         Self::bump_revision_in(&mut *tx, member_id).await?;
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
@@ -403,6 +599,7 @@ impl Store {
         submission_id: &str,
         text: &str,
         local_date: Option<&str>,
+        enforce: bool,
     ) -> AppResult<Draft> {
         let local_date = local_date
             .and_then(date_only)
@@ -422,7 +619,12 @@ impl Store {
             Self::bump_revision_in(&mut *tx, member_id).await?;
         }
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
-        let rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        let now = now_string();
+        for row in &rows {
+            Self::write_row_in(&mut *tx, member_id, row, &now).await?;
+        }
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
         let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
         tx.commit().await?;
@@ -437,6 +639,7 @@ impl Store {
         submission_id: &str,
         proposal: AssistantProposal,
         message: Option<String>,
+        enforce: bool,
     ) -> AppResult<DraftResponse> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::ensure_draft_in(&mut *tx, member_id, &today_string()).await?;
@@ -451,7 +654,8 @@ impl Store {
         .await?;
         if recorded > 0 {
             let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
-            let rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+            let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+            Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
             let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
             tx.commit().await?;
             return Ok(DraftResponse {
@@ -462,11 +666,6 @@ impl Store {
         }
 
         let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
-        let edited: HashSet<&str> = proposal
-            .edits
-            .iter()
-            .map(|edit| edit.row_id.as_str())
-            .collect();
         let mut by_id: HashMap<String, usize> = rows
             .iter()
             .enumerate()
@@ -484,15 +683,6 @@ impl Store {
             replacement.manual = false;
             replacement.refresh_issues();
             rows[index] = replacement;
-        }
-
-        // Stale issues from an earlier proposal must not linger on rows this
-        // follow-up did not mention. The save path recomputes issues anyway.
-        for row in &mut rows {
-            if !edited.contains(row.row_id.as_str()) {
-                row.issues.clear();
-                row.status = DraftRowStatus::Ready;
-            }
         }
 
         let mut next_ordinal = rows.iter().map(|row| row.ordinal).max().unwrap_or(0);
@@ -517,6 +707,7 @@ impl Store {
             rows.push(row);
         }
 
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
         let now = now_string();
         for row in &rows {
             Self::write_row_in(&mut *tx, member_id, row, &now).await?;
@@ -617,9 +808,7 @@ impl Store {
             ));
         }
 
-        for row in &mut draft.rows {
-            row.refresh_issues();
-        }
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut draft.rows).await?;
         let structural: Vec<String> = draft
             .rows
             .iter()
@@ -678,7 +867,11 @@ impl Store {
                                 {
                                     balance += amount;
                                 }
-                                if destination_uses_new_account(activity, &new_row.name) {
+                                if destination_uses_new_account(
+                                    activity,
+                                    &new_row.row_id,
+                                    &new_row.name,
+                                ) {
                                     balance -= amount;
                                 }
                             }
@@ -703,12 +896,12 @@ impl Store {
                     opening_balance_minor: opening,
                     account_type: new_row.account_type.clone(),
                     note: Some(new_row.note.clone()),
-                    opening_date: new_row.date.clone(),
+                    opening_date: new_row.opening_date.clone(),
                     hide_from_selection: false,
                     hide_from_reports: false,
-                    credit_limit_minor: None,
-                    cutoff_day: None,
-                    due_day: None,
+                    credit_limit_minor: new_row.credit_limit_minor,
+                    cutoff_day: new_row.cutoff_day,
+                    due_day: new_row.due_day,
                 },
                 Some(member_id),
             )
@@ -746,7 +939,7 @@ impl Store {
             let destination = if row.kind == DraftRowKind::Transfer {
                 Some(Self::resolve_draft_account(
                     row.to_account_id,
-                    None,
+                    row.to_proposed_row_id.as_deref(),
                     row.to_account_name.as_deref(),
                     &proposed_ids,
                     &by_name,

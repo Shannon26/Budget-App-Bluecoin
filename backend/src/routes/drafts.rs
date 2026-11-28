@@ -8,7 +8,12 @@ pub(crate) async fn load_draft(
     State(state): State<AppState>,
     member: MemberId,
 ) -> AppResult<Json<Draft>> {
-    Ok(Json(state.store.load_draft(member.0).await?))
+    Ok(Json(
+        state
+            .store
+            .load_draft(member.0, state.identity.household_enabled)
+            .await?,
+    ))
 }
 
 pub(crate) async fn append_prompt(
@@ -23,6 +28,7 @@ pub(crate) async fn append_prompt(
             &body.client_prompt_id,
             &body.text,
             body.local_date.as_deref(),
+            state.identity.household_enabled,
         )
         .await?;
     let (account_names, category_names) = state
@@ -77,7 +83,13 @@ pub(crate) async fn append_prompt(
     Ok(Json(
         state
             .store
-            .apply_proposal(member.0, &body.client_prompt_id, proposal, message)
+            .apply_proposal(
+                member.0,
+                &body.client_prompt_id,
+                proposal,
+                message,
+                state.identity.household_enabled,
+            )
             .await?,
     ))
 }
@@ -87,7 +99,12 @@ pub(crate) async fn add_row(
     member: MemberId,
     Json(row): Json<DraftRow>,
 ) -> AppResult<Json<Draft>> {
-    Ok(Json(state.store.upsert_row(member.0, row).await?))
+    Ok(Json(
+        state
+            .store
+            .upsert_row(member.0, row, state.identity.household_enabled)
+            .await?,
+    ))
 }
 
 pub(crate) async fn replace_row(
@@ -97,7 +114,12 @@ pub(crate) async fn replace_row(
     Json(mut row): Json<DraftRow>,
 ) -> AppResult<Json<Draft>> {
     row.row_id = row_id;
-    Ok(Json(state.store.upsert_row(member.0, row).await?))
+    Ok(Json(
+        state
+            .store
+            .upsert_row(member.0, row, state.identity.household_enabled)
+            .await?,
+    ))
 }
 
 pub(crate) async fn remove_row(
@@ -105,7 +127,12 @@ pub(crate) async fn remove_row(
     member: MemberId,
     Path(row_id): Path<String>,
 ) -> AppResult<Json<Draft>> {
-    Ok(Json(state.store.remove_row(member.0, &row_id).await?))
+    Ok(Json(
+        state
+            .store
+            .remove_row(member.0, &row_id, state.identity.household_enabled)
+            .await?,
+    ))
 }
 
 pub(crate) async fn assign_account(
@@ -116,7 +143,12 @@ pub(crate) async fn assign_account(
     Ok(Json(
         state
             .store
-            .assign_account(member.0, &body.row_ids, body.account_id)
+            .assign_account(
+                member.0,
+                &body.row_ids,
+                body.account_id,
+                state.identity.household_enabled,
+            )
             .await?,
     ))
 }

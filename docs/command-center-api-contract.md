@@ -32,12 +32,15 @@ DraftRow {
   name: string, amount_minor: number | null, date: string | null,       // YYYY-MM-DD
   account_id: number | null, account_name: string | null,
   to_account_id: number | null, to_account_name: string | null,
+  to_proposed_row_id: string | null,
   category_id: number | null, note: string,
   status: DraftRowStatus, issues: string[], manual: boolean, source: DraftSource,
   proposed_row_id: string | null,                                       // -> new_account row
   account_type: string | null,
   opening_balance_minor: number | null, current_balance_minor: number | null,
-  transfer_request: boolean                                             // cross-member => pending request
+  opening_date: string | null, credit_limit_minor: number | null,
+  cutoff_day: number | null, due_day: number | null,
+  transfer_request: boolean                                             // server-derived cross-member hint
 }
 
 Draft { member_id, revision, local_date, updated_at, rows: DraftRow[], prompts: DraftPrompt[] }

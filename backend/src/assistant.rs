@@ -493,6 +493,7 @@ fn draft_row_schema() -> Value {
             "account_name": { "type": ["string", "null"] },
             "to_account_id": { "type": ["integer", "null"] },
             "to_account_name": { "type": ["string", "null"] },
+            "to_proposed_row_id": { "type": ["string", "null"] },
             "category_id": { "type": ["integer", "null"] },
             "note": { "type": "string" },
             "status": { "type": "string", "enum": ["ready", "needs_input"] },
@@ -503,6 +504,10 @@ fn draft_row_schema() -> Value {
             "account_type": { "type": ["string", "null"] },
             "opening_balance_minor": { "type": ["integer", "null"] },
             "current_balance_minor": { "type": ["integer", "null"] },
+            "opening_date": { "type": ["string", "null"] },
+            "credit_limit_minor": { "type": ["integer", "null"] },
+            "cutoff_day": { "type": ["integer", "null"] },
+            "due_day": { "type": ["integer", "null"] },
             "transfer_request": { "type": "boolean" }
         },
         "required": [

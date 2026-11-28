@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
+import AccountTypeSelect from "../accounts/AccountTypeSelect";
+import { isAccountSelectable } from "../accounts/accountClassification";
 import type {
   Account,
+  AccountTypeDefinition,
   BudgetState,
   Category,
   Draft,
@@ -16,6 +19,8 @@ import {
   groupRowsByDate,
   hasUnresolvedAccount,
   isReadyToSave,
+  isValidCalendarDate,
+  newAccountBalanceLines,
   ownPrompts,
   parseAmountInput,
 } from "./draft";
@@ -45,8 +50,10 @@ const KIND_LABELS: Record<DraftRowKind, string> = {
   new_account: "New account",
 };
 
+const ACTIVITY_KINDS: DraftRowKind[] = ["expense", "income", "transfer"];
+
 function accountSelectValue(row: DraftRow, destination = false): string {
-  const proposed = destination ? null : row.proposed_row_id;
+  const proposed = destination ? row.to_proposed_row_id : row.proposed_row_id;
   const id = destination ? row.to_account_id : row.account_id;
   if (id !== null) return String(id);
   return proposed ? `proposed:${proposed}` : "";
@@ -54,9 +61,15 @@ function accountSelectValue(row: DraftRow, destination = false): string {
 
 function accountFields(value: string, destination: boolean): Partial<DraftRow> {
   if (destination) {
-    return value
-      ? { to_account_id: Number(value), to_account_name: null }
-      : { to_account_id: null, to_account_name: null };
+    if (!value) return { to_account_id: null, to_account_name: null, to_proposed_row_id: null };
+    if (value.startsWith("proposed:")) {
+      return {
+        to_account_id: null,
+        to_account_name: null,
+        to_proposed_row_id: value.slice("proposed:".length),
+      };
+    }
+    return { to_account_id: Number(value), to_account_name: null, to_proposed_row_id: null };
   }
   if (!value) {
     return { account_id: null, account_name: null, proposed_row_id: null };
@@ -75,13 +88,14 @@ interface RowEditorProps {
   row: DraftRow;
   accounts: Account[];
   categories: Category[];
+  accountTypes: AccountTypeDefinition[];
   draftRows: DraftRow[];
   onSave: (row: DraftRow) => Promise<boolean>;
   onCancel: () => void;
 }
 
 /** Inline editor: it uses the same field patterns as the rest of the app and stays on the row. */
-function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: RowEditorProps) {
+function RowEditor({ row, accounts, categories, accountTypes, draftRows, onSave, onCancel }: RowEditorProps) {
   const [name, setName] = useState(row.name);
   const [kind, setKind] = useState<DraftRowKind>(row.kind);
   const [amountText, setAmountText] = useState(amountToInput(row.amount_minor));
@@ -95,6 +109,10 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
   const [accountType, setAccountType] = useState(row.account_type ?? "cash");
   const [openingText, setOpeningText] = useState(amountToInput(row.opening_balance_minor));
   const [currentText, setCurrentText] = useState(amountToInput(row.current_balance_minor));
+  const [openingDate, setOpeningDate] = useState(row.opening_date ?? "");
+  const [creditLimitText, setCreditLimitText] = useState(amountToInput(row.credit_limit_minor));
+  const [cutoffDay, setCutoffDay] = useState(row.cutoff_day === null ? "" : String(row.cutoff_day));
+  const [dueDay, setDueDay] = useState(row.due_day === null ? "" : String(row.due_day));
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [aliasSaved, setAliasSaved] = useState(false);
@@ -117,6 +135,22 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
   const proposedAccounts = draftRows.filter(
     (candidate) => candidate.kind === "new_account" && candidate.row_id !== row.row_id,
   );
+  const writableAccounts = accounts.filter(
+    (account) => account.can_write && isAccountSelectable(account),
+  );
+  const receivingAccounts = accounts.filter(isAccountSelectable);
+  const matchingCategories = categories.filter(
+    (category) =>
+      category.archived_at === null &&
+      (category.kind === "expense" || category.kind === "income") &&
+      (kind === "expense" || kind === "income" ? category.kind === kind : true),
+  );
+
+  function changeKind(nextKind: DraftRowKind) {
+    setKind(nextKind);
+    if (nextKind !== "transfer") setToAccountValue("");
+    setCategoryValue("");
+  }
 
   async function saveEditor() {
     setFormError(null);
@@ -124,8 +158,12 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
       setFormError("Add a description for this row.");
       return;
     }
-    if (!date) {
-      setFormError("Choose a date.");
+    if (!isValidCalendarDate(date)) {
+      setFormError("Choose a valid date.");
+      return;
+    }
+    if (kind === "transfer" && accountValue && accountValue === toAccountValue) {
+      setFormError("Choose two different transfer accounts.");
       return;
     }
     let amount: number | null = null;
@@ -138,6 +176,9 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
     }
     const opening = kind === "new_account" ? parseAmountInput(openingText) : null;
     const current = kind === "new_account" ? parseAmountInput(currentText) : null;
+    let creditLimit: number | null = null;
+    let cutoff: number | null = null;
+    let due: number | null = null;
     if (kind === "new_account") {
       if (
         (openingText.trim() && opening === null) ||
@@ -150,22 +191,58 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
         setFormError("Add an opening or current balance.");
         return;
       }
+      if (openingDate && !isValidCalendarDate(openingDate)) {
+        setFormError("Choose a valid opening date.");
+        return;
+      }
+      if (accountType === "credit_card") {
+        creditLimit = creditLimitText.trim() ? parseAmountInput(creditLimitText) : null;
+        if (creditLimitText.trim() && creditLimit === null) {
+          setFormError("Enter a valid credit limit.");
+          return;
+        }
+        if (creditLimit !== null && creditLimit <= 0) {
+          setFormError("Credit limit must be greater than zero.");
+          return;
+        }
+        cutoff = cutoffDay ? Number(cutoffDay) : null;
+        due = dueDay ? Number(dueDay) : null;
+        if (
+          (cutoff !== null && (!Number.isInteger(cutoff) || cutoff < 1 || cutoff > 31)) ||
+          (due !== null && (!Number.isInteger(due) || due < 1 || due > 31))
+        ) {
+          setFormError("Card days must be between 1 and 31.");
+          return;
+        }
+      }
     }
 
+    const sourceFields =
+      kind === "new_account"
+        ? { account_id: null, account_name: null, proposed_row_id: null }
+        : accountFields(accountValue, false);
+    const destinationFields =
+      kind === "transfer"
+        ? accountFields(toAccountValue, true)
+        : { to_account_id: null, to_account_name: null, to_proposed_row_id: null };
     const next: DraftRow = {
       ...row,
       name: name.trim(),
       kind,
       amount_minor: kind === "new_account" ? null : amount,
       date,
-      ...accountFields(accountValue, false),
-      ...accountFields(toAccountValue, true),
+      ...sourceFields,
+      ...destinationFields,
       category_id: kind === "new_account" || kind === "transfer" || !categoryValue ? null : Number(categoryValue),
       note,
       manual: true,
       account_type: kind === "new_account" ? accountType : null,
       opening_balance_minor: opening,
       current_balance_minor: current,
+      opening_date: kind === "new_account" ? openingDate || null : null,
+      credit_limit_minor: creditLimit,
+      cutoff_day: cutoff,
+      due_day: due,
       status: "needs_input",
       issues: [],
     };
@@ -191,17 +268,23 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
         </label>
         <label className="cc-edit-field">
           Type
-          <select
-            data-testid="cc-edit-kind"
-            value={kind}
-            onChange={(event) => setKind(event.target.value as DraftRowKind)}
-          >
-            {(Object.keys(KIND_LABELS) as DraftRowKind[]).map((value) => (
-              <option key={value} value={value}>
-                {KIND_LABELS[value]}
-              </option>
-            ))}
-          </select>
+          {kind === "new_account" ? (
+            <select data-testid="cc-edit-kind" value="new_account" disabled>
+              <option value="new_account">New account</option>
+            </select>
+          ) : (
+            <select
+              data-testid="cc-edit-kind"
+              value={kind}
+              onChange={(event) => changeKind(event.target.value as DraftRowKind)}
+            >
+              {ACTIVITY_KINDS.map((value) => (
+                <option key={value} value={value}>
+                  {KIND_LABELS[value]}
+                </option>
+              ))}
+            </select>
+          )}
         </label>
         {kind !== "new_account" && (
           <>
@@ -232,7 +315,7 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
                 onChange={(event) => setAccountValue(event.target.value)}
               >
                 <option value="">Choose an account</option>
-                {accounts.map((account) => (
+                {writableAccounts.map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.name}
                   </option>
@@ -263,9 +346,14 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
                   onChange={(event) => setToAccountValue(event.target.value)}
                 >
                   <option value="">Choose a receiving account</option>
-                  {accounts.map((account) => (
+                  {receivingAccounts.map((account) => (
                     <option key={account.id} value={account.id}>
                       {account.name}
+                    </option>
+                  ))}
+                  {proposedAccounts.map((proposed) => (
+                    <option key={proposed.row_id} value={`proposed:${proposed.row_id}`}>
+                      New: {proposed.name || "account"}
                     </option>
                   ))}
                 </select>
@@ -280,8 +368,9 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
                   onChange={(event) => setCategoryValue(event.target.value)}
                 >
                   <option value="">Uncategorized</option>
-                  {categories.map((category) => (
+                  {matchingCategories.map((category) => (
                     <option key={category.id} value={category.id}>
+                      {category.parent_name ? `${category.parent_name} / ` : ""}
                       {category.name}
                     </option>
                   ))}
@@ -293,19 +382,30 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
         {kind === "new_account" && (
           <>
             <label className="cc-edit-field">
-              Account type
-              <select
-                data-testid="cc-edit-account-type"
-                value={accountType}
-                onChange={(event) => setAccountType(event.target.value)}
-              >
-                <option value="cash">Cash</option>
-                <option value="checking">Checking</option>
-                <option value="savings">Savings</option>
-                <option value="wallet">Wallet</option>
-                <option value="credit_card">Credit Card</option>
-                <option value="unclassified">Unclassified</option>
-              </select>
+              Draft date
+              <input
+                type="date"
+                data-testid="cc-edit-date"
+                value={date}
+                onChange={(event) => setDate(event.target.value)}
+              />
+              <small className="field-hint">Used for grouping; not saved as the account opening date.</small>
+            </label>
+            <AccountTypeSelect
+              definitions={accountTypes}
+              value={accountType}
+              onChange={setAccountType}
+              testId="cc-edit-account-type"
+            />
+            <label className="cc-edit-field">
+              Opening date <span className="optional">optional</span>
+              <input
+                type="date"
+                data-testid="cc-edit-opening-date"
+                value={openingDate}
+                onChange={(event) => setOpeningDate(event.target.value)}
+              />
+              <small className="field-hint">Leave blank to keep the account opening date unset.</small>
             </label>
             <label className="cc-edit-field">
               Opening balance (₹)
@@ -326,6 +426,41 @@ function RowEditor({ row, accounts, categories, draftRows, onSave, onCancel }: R
                 onChange={(event) => setCurrentText(event.target.value)}
               />
             </label>
+            {accountType === "credit_card" && (
+              <>
+                <label className="cc-edit-field">
+                  Credit limit (₹) <span className="optional">optional</span>
+                  <input
+                    data-testid="cc-edit-credit-limit"
+                    inputMode="decimal"
+                    value={creditLimitText}
+                    onChange={(event) => setCreditLimitText(event.target.value)}
+                  />
+                </label>
+                <label className="cc-edit-field">
+                  Cutoff day <span className="optional">optional</span>
+                  <input
+                    data-testid="cc-edit-cutoff-day"
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={cutoffDay}
+                    onChange={(event) => setCutoffDay(event.target.value)}
+                  />
+                </label>
+                <label className="cc-edit-field">
+                  Due day <span className="optional">optional</span>
+                  <input
+                    data-testid="cc-edit-due-day"
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={dueDay}
+                    onChange={(event) => setDueDay(event.target.value)}
+                  />
+                </label>
+              </>
+            )}
           </>
         )}
         <label className="cc-edit-field cc-edit-note">
@@ -394,7 +529,12 @@ export default function Review({
     [draft.rows],
   );
   const prompts = useMemo(() => ownPrompts(draft.prompts), [draft.prompts]);
-  const canSave = !busy && isReadyToSave(draft.rows);
+  const assignableAccounts = useMemo(
+    () => data.accounts.filter((account) => account.can_write && isAccountSelectable(account)),
+    [data.accounts],
+  );
+  const canSave =
+    !busy && isReadyToSave(draft.rows, data.categories, data.account_types);
 
   useEffect(() => {
     setSelected((current) =>
@@ -403,10 +543,10 @@ export default function Review({
   }, [assignableRows]);
 
   useEffect(() => {
-    if (!accountChoice && data.accounts.length > 0) {
-      setAccountChoice(String(data.accounts[0].id));
+    if (!accountChoice && assignableAccounts.length > 0) {
+      setAccountChoice(String(assignableAccounts[0].id));
     }
-  }, [accountChoice, data.accounts]);
+  }, [accountChoice, assignableAccounts]);
 
   function focusRow(rowId: string) {
     requestAnimationFrame(() => rowRefs.current[rowId]?.focus());
@@ -482,7 +622,7 @@ export default function Review({
             onChange={(event) => setAccountChoice(event.target.value)}
           >
             <option value="">Choose an account</option>
-            {data.accounts.map((account) => (
+            {assignableAccounts.map((account) => (
               <option key={account.id} value={account.id}>
                 {account.name}
               </option>
@@ -546,10 +686,14 @@ export default function Review({
                     )}
                     <div className="cc-row-info">
                       <strong>{row.name || "Untitled row"}</strong>
-                      <span className="cc-row-amount">{formatAmount(row.amount_minor)}</span>
+                      <span className="cc-row-amount">
+                        {row.kind === "new_account"
+                          ? newAccountBalanceLines(row, draft.rows).join(" · ")
+                          : formatAmount(row.amount_minor)}
+                      </span>
                       <span className="cc-row-accounts">
                         {row.kind === "new_account"
-                          ? `${formatMinor(row.opening_balance_minor ?? row.current_balance_minor ?? 0)} opening balance`
+                          ? row.account_type ?? "Account type needed"
                           : row.kind === "transfer"
                             ? `${accountLabel(row, data.accounts, draft.rows)} → ${accountLabel(row, data.accounts, draft.rows, true)}`
                             : accountLabel(row, data.accounts, draft.rows)}
@@ -598,6 +742,7 @@ export default function Review({
                       row={row}
                       accounts={data.accounts}
                       categories={data.categories}
+                      accountTypes={data.account_types}
                       draftRows={draft.rows}
                       onSave={async (updated) => {
                         const ok = await onReplace(row.row_id, updated);

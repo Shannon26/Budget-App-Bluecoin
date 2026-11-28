@@ -92,7 +92,7 @@ async fn stub_prepares_a_row_and_a_targeted_follow_up_preserves_manual_edits() {
         clarification: None,
     };
     let response = store
-        .apply_proposal(1, "submission-2", proposal, None)
+        .apply_proposal(1, "submission-2", proposal, None, false)
         .await
         .unwrap();
     let manual = response
@@ -158,7 +158,7 @@ async fn assistant_context_is_an_explicit_allowlist_without_private_transcript()
     .await;
 
     let store = Store::new(pool);
-    let draft = store.load_draft(1).await.unwrap();
+    let draft = store.load_draft(1, false).await.unwrap();
     let (accounts, categories) = store.draft_context(1, &draft, false).await.unwrap();
     assert!(!accounts.iter().any(|account| account.name == "Other"));
     assert_eq!(accounts.len(), 1);
@@ -222,4 +222,47 @@ async fn disabled_assistant_keeps_the_prompt_and_allows_manual_completion() {
     .await;
     assert_eq!(status, StatusCode::OK, "{receipt}");
     assert_eq!(state(&app).await["totals"]["expense_minor"], 24000);
+}
+
+#[tokio::test]
+async fn follow_up_preserves_issues_on_untouched_incomplete_rows() {
+    let (app, _pool, _directory) = setup_stub().await;
+    send_json(
+        &app,
+        "POST",
+        "/api/draft/rows",
+        json!({
+            "row_id": "incomplete-manual",
+            "kind": "expense",
+            "name": "Still incomplete",
+            "amount_minor": 100,
+            "date": "2026-11-28",
+            "manual": true
+        }),
+    )
+    .await;
+    let (status, response) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Synthetic ₹10 follow-up",
+            "client_prompt_id": "incomplete-follow-up",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let untouched = response["draft"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["row_id"] == "incomplete-manual")
+        .unwrap();
+    assert_eq!(untouched["status"], "needs_input");
+    assert!(untouched["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| issue.as_str().unwrap().contains("Choose an account")));
 }

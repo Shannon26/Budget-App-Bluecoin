@@ -397,6 +397,7 @@ export interface DraftRow {
   account_name: string | null;
   to_account_id: number | null;
   to_account_name: string | null;
+  to_proposed_row_id: string | null;
   category_id: number | null;
   note: string;
   status: DraftRowStatus;
@@ -407,6 +408,10 @@ export interface DraftRow {
   account_type: string | null;
   opening_balance_minor: number | null;
   current_balance_minor: number | null;
+  opening_date: string | null;
+  credit_limit_minor: number | null;
+  cutoff_day: number | null;
+  due_day: number | null;
   transfer_request: boolean;
 }
 

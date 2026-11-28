@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::date::is_valid_calendar_date;
+use crate::models::accounts::{account_type_definition, CREDIT_CARD_ACCOUNT_TYPE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +57,7 @@ pub struct DraftRow {
     pub account_name: Option<String>,
     pub to_account_id: Option<i64>,
     pub to_account_name: Option<String>,
+    pub to_proposed_row_id: Option<String>,
     pub category_id: Option<i64>,
     pub note: String,
     pub status: DraftRowStatus,
@@ -71,13 +73,36 @@ pub struct DraftRow {
     /// Stated current balance for a new account, reconciled backwards against
     /// the activity the member confirms it includes.
     pub current_balance_minor: Option<i64>,
+    pub opening_date: Option<String>,
+    pub credit_limit_minor: Option<i64>,
+    pub cutoff_day: Option<i64>,
+    pub due_day: Option<i64>,
     /// Cross-member transfers become pending requests rather than posted legs.
     pub transfer_request: bool,
 }
 
+fn same_endpoint(
+    left_id: Option<i64>,
+    left_proposed: Option<&str>,
+    left_name: Option<&str>,
+    right_id: Option<i64>,
+    right_proposed: Option<&str>,
+    right_name: Option<&str>,
+) -> bool {
+    if let (Some(left), Some(right)) = (left_id, right_id) {
+        return left == right;
+    }
+    if let (Some(left), Some(right)) = (left_proposed, right_proposed) {
+        return left == right;
+    }
+    left_name.is_some_and(|left| {
+        right_name.is_some_and(|right| left.trim().eq_ignore_ascii_case(right.trim()))
+    })
+}
+
 impl DraftRow {
-    /// Recompute unresolved fields from the row's own data. Kept here so the
-    /// store, the assistant application step, and the UI all agree on issues.
+    /// Recompute unresolved fields from the row's own data. Cross-row references
+    /// and database-backed category/ownership checks are added by the store.
     pub fn refresh_issues(&mut self) {
         let mut issues = Vec::new();
         if self.name.trim().is_empty() {
@@ -87,6 +112,38 @@ impl DraftRow {
             DraftRowKind::NewAccount => {
                 if self.opening_balance_minor.is_none() && self.current_balance_minor.is_none() {
                     issues.push("Add an opening or current balance".to_string());
+                }
+                if self
+                    .opening_date
+                    .as_deref()
+                    .is_some_and(|date| !is_valid_calendar_date(date))
+                {
+                    issues.push("Use a valid opening date".to_string());
+                }
+                if self
+                    .account_type
+                    .as_deref()
+                    .is_some_and(|value| account_type_definition(value).is_none())
+                {
+                    issues.push("Choose a supported account type".to_string());
+                }
+                let has_card_metadata = self.credit_limit_minor.is_some()
+                    || self.cutoff_day.is_some()
+                    || self.due_day.is_some();
+                if self.account_type.as_deref() != Some(CREDIT_CARD_ACCOUNT_TYPE)
+                    && has_card_metadata
+                {
+                    issues.push("Credit card fields require a credit card account".to_string());
+                }
+                if self.credit_limit_minor.is_some_and(|value| value <= 0) {
+                    issues.push("Credit limit must be greater than zero".to_string());
+                }
+                if self
+                    .cutoff_day
+                    .is_some_and(|value| !(1..=31).contains(&value))
+                    || self.due_day.is_some_and(|value| !(1..=31).contains(&value))
+                {
+                    issues.push("Card days must be between 1 and 31".to_string());
                 }
             }
             DraftRowKind::Transfer => {
@@ -99,8 +156,21 @@ impl DraftRow {
                 {
                     issues.push("Choose a sending account".to_string());
                 }
-                if self.to_account_id.is_none() && self.to_account_name.is_none() {
+                if self.to_account_id.is_none()
+                    && self.to_account_name.is_none()
+                    && self.to_proposed_row_id.is_none()
+                {
                     issues.push("Choose a receiving account".to_string());
+                }
+                if same_endpoint(
+                    self.account_id,
+                    self.proposed_row_id.as_deref(),
+                    self.account_name.as_deref(),
+                    self.to_account_id,
+                    self.to_proposed_row_id.as_deref(),
+                    self.to_account_name.as_deref(),
+                ) {
+                    issues.push("Choose two different transfer accounts".to_string());
                 }
             }
             DraftRowKind::Expense | DraftRowKind::Income => {
@@ -115,15 +185,15 @@ impl DraftRow {
                 }
             }
         }
-        if let Some(amount) = self.amount_minor {
-            if amount < 0 {
-                issues.push("Amount must be positive".to_string());
-            }
+        if self.amount_minor.is_some_and(|amount| amount < 0) {
+            issues.push("Amount must be positive".to_string());
         }
-        if let Some(date) = &self.date {
-            if !is_valid_calendar_date(date) {
-                issues.push("Use a valid date".to_string());
-            }
+        if self
+            .date
+            .as_deref()
+            .is_none_or(|date| !is_valid_calendar_date(date))
+        {
+            issues.push("Use a valid date".to_string());
         }
         self.status = if issues.is_empty() {
             DraftRowStatus::Ready

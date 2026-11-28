@@ -29,6 +29,7 @@ function draftRow(seed: SeedRow) {
     account_name: null,
     to_account_id: null,
     to_account_name: null,
+    to_proposed_row_id: null,
     category_id: null,
     note: "",
     status: "needs_input",
@@ -39,6 +40,10 @@ function draftRow(seed: SeedRow) {
     account_type: null,
     opening_balance_minor: null,
     current_balance_minor: null,
+    opening_date: null,
+    credit_limit_minor: null,
+    cutoff_day: null,
+    due_day: null,
     transfer_request: false,
   };
 }
@@ -237,6 +242,54 @@ test("a failed prompt keeps the text and manual save still works", async ({
   await expect(
     page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Recovered entry" }),
   ).toHaveCount(1);
+});
+
+test("new-account editor exposes all types, card metadata, and backend-matching balance previews", async ({ page, request }) => {
+  const accountName = `P1 card ${Date.now()}`;
+  await page.goto("/");
+  await page.getByTestId("cc-add-accounts").click();
+  await page.getByTestId("cc-row-edit").click();
+  await expect(page.getByTestId("cc-edit-kind")).toBeDisabled();
+  await expect(page.getByTestId("cc-edit-kind").locator("option")).toHaveCount(1);
+  await expect(page.getByTestId("cc-edit-opening-date")).toBeVisible();
+  await expect(page.getByTestId("cc-edit-account-type").locator("option")).toHaveCount(15);
+  await page.getByTestId("cc-edit-name").fill(accountName);
+  await page.getByTestId("cc-edit-account-type").selectOption("credit_card");
+  await page.getByTestId("cc-edit-current-balance").fill("5000");
+  await page.getByTestId("cc-edit-credit-limit").fill("10000");
+  await page.getByTestId("cc-edit-cutoff-day").fill("18");
+  await page.getByTestId("cc-edit-due-day").fill("2");
+  await page.getByTestId("cc-edit-save").click();
+  await expect(page.getByTestId("cc-review-row")).toContainText("Current ₹5,000.00 → Opening ₹5,000.00");
+  await expect(page.getByTestId("cc-review-row")).not.toContainText("Amount needed");
+
+  await page.locator(".cc-back").click();
+  await page.getByTestId("cc-add-manually").click();
+  await page.getByTestId("cc-review-row").nth(1).getByTestId("cc-row-edit").click();
+  await page.getByTestId("cc-edit-name").fill("P1 card lunch");
+  await page.getByTestId("cc-edit-amount").fill("200");
+  await page.getByTestId("cc-edit-account").selectOption({ label: `New: ${accountName}` });
+  await page.getByTestId("cc-edit-kind").selectOption("transfer");
+  await page.getByTestId("cc-edit-kind").selectOption("expense");
+  await expect(page.getByTestId("cc-edit-account").locator("option:checked")).toHaveText(`New: ${accountName}`);
+  expect(await page.getByTestId("cc-edit-category").locator("option").allTextContents()).not.toContain("Salary");
+  await page.getByTestId("cc-edit-save").click();
+  await expect(page.getByTestId("cc-review-row").first()).toContainText("Current ₹5,000.00 → Opening ₹5,200.00");
+  await expect(page.getByTestId("cc-save")).toBeEnabled();
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 account");
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
+
+  const state = await (await request.get("/api/state")).json();
+  const account = state.accounts.find((candidate: { name: string }) => candidate.name === accountName);
+  expect(account).toMatchObject({
+    opening_balance_minor: 520000,
+    balance_minor: 500000,
+    opening_date: null,
+    credit_limit_minor: 1000000,
+    cutoff_day: 18,
+    due_day: 2,
+  });
 });
 
 test("accounts is main navigation and single-member mode hides household clutter", async ({ page, request }) => {

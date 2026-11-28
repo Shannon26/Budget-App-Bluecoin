@@ -46,6 +46,7 @@ async fn manual_batch_creates_account_and_entries_with_a_repeatable_receipt() {
             "row_id": "new-1",
             "kind": "new_account",
             "name": "HDFC",
+            "date": "2026-11-27",
             "opening_balance_minor": 500000,
             "manual": true
         }),
@@ -328,6 +329,7 @@ async fn current_balance_is_reconciled_backwards_to_an_opening_balance() {
             "row_id": "new-1",
             "kind": "new_account",
             "name": "HDFC",
+            "date": "2026-11-27",
             "current_balance_minor": 500000,
             "manual": true
         }),
@@ -352,4 +354,262 @@ async fn current_balance_is_reconciled_backwards_to_an_opening_balance() {
     let hdfc = accounts.as_array().unwrap()[0].clone();
     assert_eq!(hdfc["opening_balance_minor"], 520000);
     assert_eq!(hdfc["balance_minor"], 500000);
+}
+
+#[tokio::test]
+async fn transfer_hints_and_assignment_permissions_match_the_save_path() {
+    let (app, _pool, _directory) = setup_household().await;
+    let (_, source) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/accounts",
+        json!({ "name": "Hint source", "opening_balance_minor": 100000 }),
+    )
+    .await;
+    let (_, destination) = send_json_as(
+        &app,
+        2,
+        "POST",
+        "/api/accounts",
+        json!({ "name": "Hint destination", "opening_balance_minor": 100000 }),
+    )
+    .await;
+    let source_id = source["id"].as_i64().unwrap();
+    let destination_id = destination["id"].as_i64().unwrap();
+    let (status, draft) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/draft/rows",
+        json!({
+            "row_id": "hint-transfer",
+            "kind": "transfer",
+            "name": "Needs approval",
+            "amount_minor": 1000,
+            "date": "2026-11-28",
+            "account_id": source_id,
+            "to_account_id": destination_id,
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["rows"][0]["transfer_request"], true);
+    let loaded = get_as(&app, 1, "/api/draft").await.1;
+    assert_eq!(loaded["rows"][0]["transfer_request"], true);
+
+    let (status, _) = send_json_as(
+        &app,
+        2,
+        "POST",
+        "/api/draft/rows/assign-account",
+        json!({ "row_ids": ["other-row"], "account_id": source_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn invalid_dates_categories_proposed_links_and_same_accounts_block_ready_and_save() {
+    let (app, _pool, _directory) = setup().await;
+    let account = create_account(&app, "Validation account", 100000).await;
+    let income_category = category_id(&app, "income", "Salary").await;
+
+    let invalid = add_row(
+        &app,
+        json!({
+            "row_id": "invalid-date",
+            "kind": "expense",
+            "name": "Invalid date",
+            "amount_minor": 100,
+            "date": "2026-02-30",
+            "account_id": account,
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(invalid["rows"][0]["status"], "needs_input");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": invalid["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    send_json(&app, "POST", "/api/draft/discard", json!({})).await;
+
+    let mismatch = add_row(
+        &app,
+        json!({
+            "row_id": "category-mismatch",
+            "kind": "expense",
+            "name": "Wrong category",
+            "amount_minor": 100,
+            "date": "2026-11-28",
+            "account_id": account,
+            "category_id": income_category,
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["rows"][0]["status"], "needs_input");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": mismatch["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    send_json(&app, "POST", "/api/draft/discard", json!({})).await;
+
+    let dangling = add_row(
+        &app,
+        json!({
+            "row_id": "dangling",
+            "kind": "expense",
+            "name": "Dangling account",
+            "amount_minor": 100,
+            "date": "2026-11-28",
+            "proposed_row_id": "missing-account",
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(dangling["rows"][0]["status"], "needs_input");
+    assert!(dangling["rows"][0]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| issue.as_str().unwrap().contains("proposed sending account")));
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": dangling["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    send_json(&app, "POST", "/api/draft/discard", json!({})).await;
+
+    let same = add_row(
+        &app,
+        json!({
+            "row_id": "same-account",
+            "kind": "transfer",
+            "name": "Same account",
+            "amount_minor": 100,
+            "date": "2026-11-28",
+            "account_id": account,
+            "to_account_id": account,
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(same["rows"][0]["status"], "needs_input");
+    assert!(same["rows"][0]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| issue.as_str().unwrap().contains("two different")));
+}
+
+#[tokio::test]
+async fn proposed_destinations_card_metadata_and_null_opening_date_survive_batch_save() {
+    let (app, _pool, _directory) = setup().await;
+    add_row(
+        &app,
+        json!({
+            "row_id": "new-card",
+            "kind": "new_account",
+            "name": "Batch card",
+            "date": "2026-11-28",
+            "current_balance_minor": 500000,
+            "account_type": "credit_card",
+            "credit_limit_minor": 1000000,
+            "cutoff_day": 18,
+            "due_day": 2,
+            "manual": true
+        }),
+    )
+    .await;
+    add_row(
+        &app,
+        json!({
+            "row_id": "new-savings",
+            "kind": "new_account",
+            "name": "Batch savings",
+            "date": "2026-11-28",
+            "opening_date": "2026-11-01",
+            "opening_balance_minor": 100000,
+            "account_type": "savings",
+            "manual": true
+        }),
+    )
+    .await;
+    add_row(
+        &app,
+        json!({
+            "row_id": "card-expense",
+            "kind": "expense",
+            "name": "Card lunch",
+            "amount_minor": 20000,
+            "date": "2026-11-28",
+            "proposed_row_id": "new-card",
+            "manual": true
+        }),
+    )
+    .await;
+    let draft = add_row(
+        &app,
+        json!({
+            "row_id": "proposed-transfer",
+            "kind": "transfer",
+            "name": "Card to new savings",
+            "amount_minor": 5000,
+            "date": "2026-11-28",
+            "proposed_row_id": "new-card",
+            "to_proposed_row_id": "new-savings",
+            "manual": true
+        }),
+    )
+    .await;
+    assert!(draft["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["status"] == "ready"));
+    let (status, receipt) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": draft["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["entry_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["transfer_ids"].as_array().unwrap().len(), 1);
+    let state = state(&app).await;
+    let card = state["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["name"] == "Batch card")
+        .unwrap();
+    assert_eq!(card["opening_balance_minor"], 525000);
+    assert_eq!(card["balance_minor"], 500000);
+    assert_eq!(card["opening_date"], Value::Null);
+    assert_eq!(card["credit_limit_minor"], 1000000);
+    assert_eq!(card["cutoff_day"], 18);
+    assert_eq!(card["due_day"], 2);
+    let savings = state["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["name"] == "Batch savings")
+        .unwrap();
+    assert_eq!(savings["balance_minor"], 105000);
+    assert_eq!(savings["opening_date"], "2026-11-01");
 }

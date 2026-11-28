@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Account, DraftPrompt, DraftRow, SaveReceipt } from "../../shared/types";
+import type { Account, AccountTypeDefinition, Category, DraftPrompt, DraftRow, SaveReceipt } from "../../shared/types";
 import {
   accountLabel,
   amountToInput,
@@ -10,6 +10,8 @@ import {
   groupRowsByDate,
   hasUnresolvedAccount,
   isReadyToSave,
+  isValidCalendarDate,
+  newAccountBalanceLines,
   nextOrdinal,
   ownPrompts,
   parseAmountInput,
@@ -23,6 +25,38 @@ function row(overrides: Partial<DraftRow> = {}): DraftRow {
     ...overrides,
   };
 }
+
+const accountTypes: AccountTypeDefinition[] = [
+  { value: "cash", label: "Cash", group: "asset" },
+  { value: "credit_card", label: "Credit Card", group: "liability" },
+];
+
+const categories: Category[] = [
+  {
+    id: 1,
+    name: "Dining",
+    kind: "expense",
+    parent_id: null,
+    parent_name: null,
+    color: "#000000",
+    icon: "",
+    sort_order: 1,
+    archived_at: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 2,
+    name: "Salary",
+    kind: "income",
+    parent_id: null,
+    parent_name: null,
+    color: "#000000",
+    icon: "",
+    sort_order: 2,
+    archived_at: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
 
 const accounts: Account[] = [
   {
@@ -146,17 +180,70 @@ describe("review and receipt helpers", () => {
 
   it("requires every row to have its fields resolved before saving", () => {
     const ready = row({ name: "Lunch", amount_minor: 24000, account_id: 7, status: "ready" });
-    expect(isReadyToSave([])).toBe(false);
-    expect(isReadyToSave([row({ name: "Lunch", amount_minor: 24000 })])).toBe(false);
-    expect(isReadyToSave([row({ name: "Lunch", account_id: 7 })])).toBe(false);
-    expect(isReadyToSave([ready])).toBe(true);
-    expect(isReadyToSave([{ ...ready, issues: ["Use a valid date"] }])).toBe(true);
-    expect(isReadyToSave([{ ...ready, date: null }])).toBe(false);
+    expect(isReadyToSave([], categories, accountTypes)).toBe(false);
+    expect(isReadyToSave([row({ name: "Lunch", amount_minor: 24000 })], categories, accountTypes)).toBe(false);
+    expect(isReadyToSave([row({ name: "Lunch", account_id: 7 })], categories, accountTypes)).toBe(false);
+    expect(isReadyToSave([ready], categories, accountTypes)).toBe(true);
+    expect(isReadyToSave([{ ...ready, issues: ["Use a valid date"] }], categories, accountTypes)).toBe(true);
+    expect(isReadyToSave([{ ...ready, date: null }], categories, accountTypes)).toBe(false);
+    expect(isReadyToSave([{ ...ready, date: "2026-02-30" }], categories, accountTypes)).toBe(false);
+    expect(isReadyToSave([{ ...ready, category_id: 2 }], categories, accountTypes)).toBe(false);
     expect(
-      isReadyToSave([
-        blankDraftRow("new_account", 1, "2026-01-15", "new-1"),
-      ]),
+      isReadyToSave(
+        [blankDraftRow("new_account", 1, "2026-01-15", "new-1")],
+        categories,
+        accountTypes,
+      ),
     ).toBe(false);
+  });
+
+  it("rejects same-account, dangling-proposed, and invalid-card draft rows", () => {
+    const sameAccount = row({
+      kind: "transfer",
+      name: "Invalid transfer",
+      amount_minor: 100,
+      account_id: 7,
+      to_account_id: 7,
+    });
+    expect(isReadyToSave([sameAccount], categories, accountTypes)).toBe(false);
+    const dangling = row({ name: "Dangling", amount_minor: 100, proposed_row_id: "missing" });
+    expect(isReadyToSave([dangling], categories, accountTypes)).toBe(false);
+    const invalidCard = blankDraftRow("new_account", 2, "2026-01-15", "card");
+    invalidCard.name = "Card";
+    invalidCard.opening_balance_minor = 100;
+    invalidCard.account_type = "credit_card";
+    invalidCard.credit_limit_minor = 0;
+    expect(isReadyToSave([invalidCard], categories, accountTypes)).toBe(false);
+  });
+
+  it("previews backward opening balances and pending approval effects with backend signs", () => {
+    const account = blankDraftRow("new_account", 1, "2026-01-15", "new-1");
+    account.name = "New account";
+    account.current_balance_minor = 500000;
+    const expense = row({
+      row_id: "expense",
+      ordinal: 2,
+      name: "Lunch",
+      amount_minor: 20000,
+      proposed_row_id: "new-1",
+    });
+    const pending = row({
+      row_id: "pending",
+      ordinal: 3,
+      kind: "transfer",
+      name: "Pending",
+      amount_minor: 5000,
+      proposed_row_id: "new-1",
+      to_account_id: 7,
+      transfer_request: true,
+    });
+    expect(newAccountBalanceLines(account, [account, expense, pending])).toEqual([
+      "Current ₹5,000.00 → Opening ₹5,200.00",
+      "Balance when saved ₹5,000.00",
+      "Projected after approval ₹4,950.00",
+    ]);
+    expect(isValidCalendarDate("2024-02-29")).toBe(true);
+    expect(isValidCalendarDate("2026-02-29")).toBe(false);
   });
 
   it("formats exact USD totals without floating-point rounding", () => {
