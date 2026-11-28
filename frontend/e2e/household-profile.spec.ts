@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { allowApiError, expect, test, type APIRequestContext, type Page } from "./support/test";
 import { formatMinor } from "../src/shared/money";
 
 const token = process.env.PAISA_E2E_HOUSEHOLD_TOKEN ?? "paisa-household-e2e-token";
@@ -62,6 +62,7 @@ async function submitCrossMemberTransfer(
   sourceId: number,
   destinationId: number,
   name = "Browser approval transfer",
+  labelIds: number[] = [],
 ) {
   const draftResponse = await request.get("/api/draft", { headers: headers(1) });
   const draft = await draftResponse.json();
@@ -76,6 +77,7 @@ async function submitCrossMemberTransfer(
       date: "2026-11-28",
       account_id: sourceId,
       to_account_id: destinationId,
+      labels: labelIds,
       manual: true,
     },
   });
@@ -156,6 +158,7 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   await expect(page.getByRole("dialog", { name: "Sign in to Paisa" })).toBeVisible();
   expect(requests.some((url) => new URL(url).pathname.endsWith("/api/state"))).toBe(false);
 
+  allowApiError("GET", "/api/household/members", 401);
   await page.getByTestId("profile-token").fill("wrong-synthetic-token");
   await page.getByTestId("profile-verify").click();
   await expect(page.getByRole("alert")).toContainText("valid member token");
@@ -212,6 +215,11 @@ test("household and mine scopes update screens, permissions, preferences, and re
   const beforeMine = await (await request.get("/api/state?scope=mine", { headers: headers(2) })).json();
   const householdBaseline = beforeHousehold.accounts.reduce((sum: number, account: { balance_minor: number }) => sum + account.balance_minor, 0);
   const mineBaseline = beforeMine.accounts.reduce((sum: number, account: { balance_minor: number }) => sum + account.balance_minor, 0);
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const beforeHouseholdReport = await (await request.get(`/api/reports/net-earnings?month=${month}&scope=household`, { headers: headers(2) })).json();
+  const beforeMineReport = await (await request.get(`/api/reports/net-earnings?month=${month}&scope=mine`, { headers: headers(2) })).json();
+  const beforeBudgets = await (await request.get(`/api/category-budgets?month=${month}`, { headers: headers(2) })).json();
   const aId = await createAccount(request, 1, "Scope UI A");
   const bId = await createAccount(request, 2, "Scope UI B");
   await createEntry(request, 1, aId, "income", 100000, "Scope UI A income");
@@ -239,6 +247,10 @@ test("household and mine scopes update screens, permissions, preferences, and re
   await expect(page.getByTestId("total-balance")).toHaveText(formatMinor(mineBaseline + 365000));
   await expect(page.locator(".account-grid")).not.toContainText("Scope UI A");
   await expect(page.locator(".account-grid")).toContainText("Scope UI B");
+  expect(await page.getByTestId("transaction-account").locator("option").allTextContents()).not.toContain("Scope UI A · INR");
+  expect(await page.getByTestId("transfer-from").locator("option").allTextContents()).not.toContain("Scope UI A");
+  const mineDestinationLabels = await page.getByTestId("transfer-to").locator("option").allTextContents();
+  expect(mineDestinationLabels.some((text) => text.startsWith("Scope UI A ("))).toBe(true);
 
   await page.getByTestId("unnamed-transaction-name").fill("Member B preference");
   await page.getByTestId("profile-switch").click();
@@ -248,6 +260,9 @@ test("household and mine scopes update screens, permissions, preferences, and re
   await page.getByTestId("unnamed-transaction-name").fill("Member A preference");
   await page.getByTestId("profile-switch").click();
   await chooseProfile(page, "Member B");
+  await page.getByTestId("nav-overview").click();
+  await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("Member B preference");
+  await page.reload();
   await page.getByTestId("nav-overview").click();
   await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("Member B preference");
 
@@ -266,8 +281,14 @@ test("household and mine scopes update screens, permissions, preferences, and re
   const outgoing = await (await request.get("/api/transfer-requests", { headers: headers(2) })).json();
   expect(outgoing.outgoing.some((item: { original_transfer_id: number; status: string }) => item.original_transfer_id === transferId && item.status === "pending")).toBe(true);
 
+  await page.getByTestId("nav-net-earnings").click();
+  await expect(page.getByTestId("report-income-current")).toHaveText(formatMinor(beforeHouseholdReport.current.income_minor + 400000));
+  await expect(page.getByTestId("report-expense-current")).toHaveText(formatMinor(beforeHouseholdReport.current.expense_minor + 60000));
+  await page.getByTestId("scope-mine").click();
+  await expect(page.getByTestId("report-income-current")).toHaveText(formatMinor(beforeMineReport.current.income_minor + 300000));
+  await expect(page.getByTestId("report-expense-current")).toHaveText(formatMinor(beforeMineReport.current.expense_minor + 40000));
+
   for (const [nav, reportPath] of [
-    ["nav-net-earnings", "/api/reports/net-earnings"],
     ["nav-items-summary", "/api/reports/items-summary"],
     ["nav-label-report", "/api/reports/labels"],
     ["nav-balance-sheet", "/api/reports/balance-sheet"],
@@ -283,6 +304,54 @@ test("household and mine scopes update screens, permissions, preferences, and re
   await expect(page.getByTestId("scope-household")).toBeVisible();
   await page.getByTestId("nav-budgets").click();
   await expect(page.getByTestId("scope-household")).toHaveCount(0);
+  await expect(page.getByTestId("budget-total-spent")).toHaveText(formatMinor(beforeBudgets.total_spent_minor + 60000));
+});
+
+test("saved filters and form preferences stay private across switches and reloads", async ({ page, request }) => {
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-overview").click();
+  await page.getByTestId("unnamed-transaction-name").fill("Member A private preference");
+  await page.getByTestId("nav-ledger").click();
+  await page.getByTestId("save-filter-name").fill("Member A private filter");
+  await page.getByTestId("save-filter").click();
+  await expect(page.getByText("Named filter saved.")).toBeVisible();
+  const memberAState = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(memberAState.saved_filters.map((filter: { name: string }) => filter.name)).toContain("Member A private filter");
+
+  await page.reload();
+  await page.getByTestId("nav-overview").click();
+  await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("Member A private preference");
+  await page.getByTestId("nav-ledger").click();
+  expect(await page.getByTestId("saved-filter").locator("option").allTextContents()).toContain("Member A private filter");
+
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("nav-overview").click();
+  await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("");
+  await page.getByTestId("unnamed-transaction-name").fill("Member B private preference");
+  await page.getByTestId("nav-ledger").click();
+  expect(await page.getByTestId("saved-filter").locator("option").allTextContents()).not.toContain("Member A private filter");
+  await page.getByTestId("save-filter-name").fill("Member B private filter");
+  await page.getByTestId("save-filter").click();
+  await expect(page.getByText("Named filter saved.")).toBeVisible();
+
+  await page.reload();
+  await page.getByTestId("nav-overview").click();
+  await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("Member B private preference");
+  await page.getByTestId("nav-ledger").click();
+  const memberBOptions = await page.getByTestId("saved-filter").locator("option").allTextContents();
+  expect(memberBOptions).toContain("Member B private filter");
+  expect(memberBOptions).not.toContain("Member A private filter");
+
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-overview").click();
+  await expect(page.getByTestId("unnamed-transaction-name")).toHaveValue("Member A private preference");
+  await page.getByTestId("nav-ledger").click();
+  const reopenedMemberAOptions = await page.getByTestId("saved-filter").locator("option").allTextContents();
+  expect(reopenedMemberAOptions).toContain("Member A private filter");
+  expect(reopenedMemberAOptions).not.toContain("Member B private filter");
 });
 
 test("Overview submits cross-member transfers for approval with labels and no balance change", async ({ page, request }) => {
@@ -340,6 +409,8 @@ test("Overview submits cross-member transfers for approval with labels and no ba
   await page.getByTestId("cc-transfer-badge").click();
   const incomingCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Overview request transfer" });
   await expect(incomingCard).toContainText("pending");
+  await expect(incomingCard).toContainText("₹50.00");
+  await expect(incomingCard).toContainText("Overview request label");
   await incomingCard.getByTestId("cc-approve").click();
   await expect(incomingCard).toContainText("approved");
 
@@ -353,6 +424,173 @@ test("Overview submits cross-member transfers for approval with labels and no ba
   const posted = afterLedger.entries.find((entry: { name: string }) => entry.name === "Overview request transfer");
   expect(posted.reconciled).toBe(false);
   expect(posted.labels.map((label: { id: number }) => label.id)).toContain(labelId);
+
+  const postedCard = page.getByTestId("cc-posted-transfer").filter({ hasText: "Overview request transfer" });
+  await expect(postedCard).toContainText("Overview request label");
+  await postedCard.getByTestId("cc-reverse").click();
+  await expect(page.getByTestId("cc-transfer-request").filter({ hasText: "Status: pending" })).toHaveCount(1);
+  await page.locator(".cc-back").click();
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member A");
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
+  await page.getByTestId("cc-transfer-badge").click();
+  const reversalCard = page.getByTestId("cc-transfer-request").filter({
+    hasText: "Overview request destination → Overview request source",
+  });
+  await reversalCard.getByTestId("cc-approve").click();
+  await expect(reversalCard).toContainText("approved");
+  const afterReversal = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(afterReversal.accounts.find((account: { id: number }) => account.id === sourceId).balance_minor).toBe(100000);
+  expect(afterReversal.accounts.find((account: { id: number }) => account.id === destinationId).balance_minor).toBe(100000);
+
+  await page.reload();
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("cc-transfer-badge").click();
+  const reopenedPostedCard = page.getByTestId("cc-posted-transfer").filter({ hasText: "Overview request transfer" });
+  await expect(reopenedPostedCard).toBeVisible();
+  await expect(reopenedPostedCard.getByTestId("cc-reverse")).toHaveCount(0);
+});
+
+test("reviewed household batch reopens with labels, attribution, and private aliases", async ({ page, request }) => {
+  const sourceId = await createAccount(request, 1, "Combined source");
+  const destinationId = await createAccount(request, 2, "Combined destination");
+  const labelResponse = await request.post("/api/labels", {
+    headers: headers(1),
+    data: { name: "Combined request label" },
+  });
+  expect(labelResponse.ok()).toBeTruthy();
+  const labelId = (await labelResponse.json()).id as number;
+  const rows = [
+    {
+      row_id: "combined-account",
+      ordinal: 1,
+      kind: "new_account",
+      name: "Combined wallet",
+      amount_minor: null,
+      date: "2026-11-29",
+      opening_balance_minor: 100000,
+      manual: true,
+    },
+    {
+      row_id: "combined-expense",
+      ordinal: 2,
+      kind: "expense",
+      name: "Combined expense",
+      amount_minor: 2000,
+      date: "2026-11-29",
+      proposed_row_id: "combined-account",
+      manual: true,
+    },
+    {
+      row_id: "combined-transfer",
+      ordinal: 3,
+      kind: "transfer",
+      name: "Combined request",
+      amount_minor: 3000,
+      date: "2026-11-29",
+      account_id: sourceId,
+      account_name: "Combined source nickname",
+      to_account_id: destinationId,
+      manual: true,
+    },
+  ];
+  for (const row of rows) {
+    const response = await request.post("/api/draft/rows", { headers: headers(1), data: row });
+    expect(response.ok()).toBeTruthy();
+  }
+
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("cc-continue-draft").click();
+  await expect(page.getByTestId("cc-review-row")).toHaveCount(3);
+  const transferRow = page.getByTestId("cc-review-row").filter({ hasText: "Combined request" });
+  await expect(transferRow.getByTestId("cc-row-issue")).toContainText("Pending approval after save");
+  await transferRow.getByTestId("cc-row-edit").click();
+  await page.getByTestId("cc-remember-alias").click();
+  await expect(page.getByTestId("cc-remember-alias")).toContainText("Remembered");
+  await page.getByTestId(`cc-edit-label-${labelId}`).check();
+  await page.getByTestId("cc-edit-save").click();
+
+  await page.reload();
+  await page.getByTestId("cc-continue-draft").click();
+  await expect(page.getByTestId("cc-review-row")).toHaveCount(3);
+  await expect(page.getByTestId("cc-review-row").filter({ hasText: "Combined request" }).getByTestId("cc-row-issue")).toContainText("Pending approval after save");
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 account, 1 entry, 0 transfers");
+  await expect(page.getByTestId("cc-receipt-saver")).toHaveText("Saved by Member A");
+  await expect(page.getByTestId("cc-receipt-pending")).toContainText("Combined request");
+  const batchId = (await page.getByTestId("cc-receipt").innerText()).match(/Batch (\d+:\d+)/)?.[1];
+  expect(batchId).toBeTruthy();
+
+  const beforeApproval = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(beforeApproval.accounts.find((account: { name: string }) => account.name === "Combined source").balance_minor).toBe(100000);
+  expect(beforeApproval.accounts.find((account: { name: string }) => account.name === "Combined destination").balance_minor).toBe(100000);
+  expect(beforeApproval.accounts.find((account: { name: string }) => account.name === "Combined wallet").balance_minor).toBe(98000);
+  const outgoing = await (await request.get("/api/transfer-requests", { headers: headers(1) })).json();
+  const pending = outgoing.outgoing.find((item: { name: string; status: string }) => item.name === "Combined request" && item.status === "pending");
+  expect(pending.amount_minor).toBe(3000);
+  expect(pending.labels.map((label: { id: number }) => label.id)).toContain(labelId);
+
+  await page.getByRole("button", { name: "View in Ledger", exact: true }).click();
+  await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
+  await expect(page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Combined expense" })).toHaveCount(1);
+  await expect(page.locator('[data-testid^="ledger-row-transfer-"]').filter({ hasText: "Combined request" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
+  await page.getByTestId("clear-ledger-batch").click();
+
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toContainText("combined source nickname");
+  await page.reload();
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toContainText("combined source nickname");
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toHaveCount(0);
+  await page.getByTestId("nav-command-center").click();
+
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
+  await page.getByTestId("cc-transfer-badge").click();
+  const incomingCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Combined request" });
+  await expect(incomingCard).toContainText("₹30.00");
+  await expect(incomingCard).toContainText("Combined request label");
+  await incomingCard.getByTestId("cc-approve").click();
+  await expect(incomingCard).toContainText("approved");
+  const afterApproval = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(afterApproval.accounts.find((account: { name: string }) => account.name === "Combined source").balance_minor).toBe(97000);
+  expect(afterApproval.accounts.find((account: { name: string }) => account.name === "Combined destination").balance_minor).toBe(103000);
+  expect(afterApproval.accounts.find((account: { name: string }) => account.name === "Combined wallet").balance_minor).toBe(98000);
+  const afterLedger = await (await request.get("/api/ledger", { headers: headers(1) })).json();
+  const posted = afterLedger.entries.find((entry: { name: string }) => entry.name === "Combined request");
+  expect(posted.labels.map((label: { id: number }) => label.id)).toContain(labelId);
+  expect(posted.reconciled).toBe(false);
+
+  await page.reload();
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-accounts").click();
+  await page.getByTestId("cc-clear-alias-combined source nickname").click();
+  await expect(page.getByTestId("cc-alias-list")).toHaveCount(0);
+  const aliases = await (await request.get("/api/draft/aliases", { headers: headers(1) })).json();
+  expect(aliases).toEqual([]);
+});
+
+test("account-only household receipt opens the created account history", async ({ page }) => {
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("cc-add-accounts").click();
+  await page.getByTestId("cc-row-edit").click();
+  await page.getByTestId("cc-edit-name").fill("Household receipt account");
+  await page.getByTestId("cc-edit-account-type").selectOption("checking");
+  await page.getByTestId("cc-edit-opening-balance").fill("1000");
+  await page.getByTestId("cc-edit-save").click();
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 account, 0 entries, 0 transfers");
+  await page.getByRole("button", { name: "View in Ledger", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Household receipt account" })).toBeVisible();
+  await expect(page.getByTestId("ledger-batch-banner")).toHaveCount(0);
 });
 
 test("personal aliases are member-scoped and clear from Accounts", async ({ page, request }) => {
@@ -364,6 +602,9 @@ test("personal aliases are member-scoped and clear from Accounts", async ({ page
   expect(remembered.ok()).toBeTruthy();
   await page.goto("/");
   await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toContainText("browser nickname");
+  await page.reload();
   await page.getByTestId("nav-accounts").click();
   await expect(page.getByTestId("cc-alias-list")).toContainText("browser nickname");
   await page.getByTestId("cc-clear-alias-browser nickname").click();
@@ -463,7 +704,13 @@ test("assignment review only exposes unassigned accounts and never proposes memb
 test("pending counts, approval timestamps, and reversal eligibility survive reopening", async ({ page, request }) => {
   const sourceId = await createAccount(request, 1, "Approval source");
   const destinationId = await createAccount(request, 2, "Approval destination");
-  await submitCrossMemberTransfer(request, sourceId, destinationId);
+  const labelResponse = await request.post("/api/labels", {
+    headers: headers(1),
+    data: { name: "Draft approval label" },
+  });
+  expect(labelResponse.ok()).toBeTruthy();
+  const labelId = (await labelResponse.json()).id as number;
+  await submitCrossMemberTransfer(request, sourceId, destinationId, "Browser approval transfer", [labelId]);
   expect(await approvalBalances(request)).toEqual({ source: 100000, destination: 100000 });
 
   await page.goto("/");
@@ -471,10 +718,11 @@ test("pending counts, approval timestamps, and reversal eligibility survive reop
   await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
   await page.getByTestId("cc-transfer-badge").click();
   await expect(page.getByRole("heading", { name: "Incoming · 1 pending" })).toBeVisible();
-  await page.getByTestId("cc-approve").click();
-  await expect(
-    page.getByTestId("cc-transfer-request").filter({ hasText: "Browser approval transfer" }),
-  ).toContainText("approved");
+  const draftRequestCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Browser approval transfer" });
+  await expect(draftRequestCard).toContainText("₹50.00");
+  await expect(draftRequestCard).toContainText("Draft approval label");
+  await draftRequestCard.getByTestId("cc-approve").click();
+  await expect(draftRequestCard).toContainText("approved");
   await page.locator(".cc-back").click();
   await expect(page.getByTestId("cc-transfer-badge")).toContainText("0");
   expect(await approvalBalances(request)).toEqual({ source: 95000, destination: 105000 });
@@ -521,6 +769,7 @@ test("an expired session returns to token sign-in without a member fallback", as
   await page.goto("/");
   await chooseProfile(page, "Member A");
   await page.getByTestId("nav-overview").click();
+  allowApiError("GET", "/api/state", 401);
   await page.route(/\/api\/state(?:\?|$)/, async (route) => {
     await route.fulfill({
       status: 401,

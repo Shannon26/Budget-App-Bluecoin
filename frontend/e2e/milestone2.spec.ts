@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { expect, test, type Page } from "@playwright/test";
+import { allowApiError, expect, test, type Page } from "./support/test";
+
+const E2E_DB = process.env.PAISA_E2E_DB ?? "/tmp/opencode/paisa-e2e.db";
 
 function deferred() {
   let resolve!: () => void;
@@ -395,6 +397,7 @@ test("ledger and account history load older same-day entries with complete daily
 });
 
 test("ledger ignores superseded filter responses and stale errors", async ({ page, request }) => {
+  allowApiError("GET", "/api/ledger", 500);
   const accountIds: number[] = [];
   for (const name of ["Race slow account", "Race fast account"]) {
     const response = await request.post("/api/accounts", {
@@ -906,6 +909,7 @@ test("budget responses stay tied to their selected month and invalid dates are f
   page,
   request,
 }) => {
+  allowApiError("GET", "/api/category-budgets", 500);
   const monthA = "2028-01";
   const monthB = "2028-02";
   const initialState = await (await request.get("/api/state")).json();
@@ -1058,6 +1062,8 @@ test("Net Earnings compares months and keeps report data tied to the active mont
   page,
   request,
 }) => {
+  allowApiError("GET", "/api/reports/net-earnings", 400);
+  allowApiError("GET", "/api/reports/net-earnings", 500);
   const currentMonth = "2029-11";
   const priorMonth = "2029-10";
   const accountIds: number[] = [];
@@ -1278,6 +1284,7 @@ test("Items Summary ranks exact names and keeps month-scoped states honest", asy
   page,
   request,
 }) => {
+  allowApiError("GET", "/api/reports/items-summary", 500);
   const currentMonth = "2031-11";
   const priorMonth = "2031-10";
   const accountIds: number[] = [];
@@ -1519,6 +1526,7 @@ test("account types round-trip assets and liabilities without changing balances 
   await expect(page.locator(".ledger-day-header")).toContainText("Expense ₹25.00");
 
   await page.getByTestId("nav-overview").click();
+  allowApiError("PUT", `/api/accounts/${legacyId}`, 400);
   await page.route(`**/api/accounts/${legacyId}`, async (route) => {
     if (route.request().method() === "PUT") {
       await route.fulfill({
@@ -1928,6 +1936,8 @@ test("Daily Summary charts seven days and keeps averages and states scoped to it
   page,
   request,
 }) => {
+  allowApiError("GET", "/api/reports/daily-summary", 400);
+  allowApiError("GET", "/api/reports/daily-summary", 500);
   const anchor = "2032-03-07";
   const entryIds: number[] = [];
   let transferId: number | null = null;
@@ -2311,7 +2321,7 @@ test("Budget invalid-date warning opens an authoritative correction flow and pre
   const transferId = (await transferResponse.json()).id as number;
 
   // Seed legacy-invalid stored timestamps only in the disposable browser database.
-  const database = new DatabaseSync("/tmp/opencode/paisa-e2e.db");
+  const database = new DatabaseSync(E2E_DB);
   const updateDate = database.prepare("UPDATE entries SET occurred_at = ? WHERE id = ?");
   updateDate.run("2034-02-30T12:00:00", entryIds[1]);
   updateDate.run("not-a-date", entryIds[2]);
@@ -2376,6 +2386,7 @@ test("Balance Sheet reconciles signed month-end groups and keeps report states s
   page,
   request,
 }) => {
+  allowApiError("GET", "/api/reports/balance-sheet", 500);
   const initialState = await (await request.get("/api/state")).json();
   const previousVisibility = await Promise.all(
     initialState.accounts.map(async (account: { id: number; hide_from_reports: boolean }) => {
@@ -2471,7 +2482,7 @@ test("Balance Sheet reconciles signed month-end groups and keeps report states s
     transferIds.push((await response.json()).id as number);
   }
 
-  const database = new DatabaseSync("/tmp/opencode/paisa-e2e.db");
+  const database = new DatabaseSync(E2E_DB);
   const invalidDate = database.prepare(
     "INSERT INTO entries (kind, account_id, amount_minor, name, note, occurred_at, created_at, transfer_id) VALUES (?, ?, 100, ?, 'legacy invalid', 'not-a-date', '2035-03-01T00:00:00Z', NULL)",
   );
@@ -2653,6 +2664,7 @@ test("Labels support management, atomic assignment, duplication, transfer histor
   await expect(page.getByRole("dialog", { name: "Entry details" })).toContainText("F13 Work");
   await page.getByRole("dialog", { name: "Entry details" }).getByRole("button", { name: "Edit" }).click();
 
+  allowApiError("PUT", `/api/transactions/${original}`, 400);
   await page.route(`**/api/transactions/${original}`, async (route) => {
     if (route.request().method() !== "PUT") {
       await route.continue();
@@ -2797,6 +2809,7 @@ test("Saved filters support rename-only, explicit applied-criteria replacement, 
 
   await page.getByTestId("saved-filter").selectOption({ label: "F32 original" });
   await page.getByTestId("ledger-search").fill("other"); // Deliberately unapplied.
+  allowApiError("PUT", `/api/filters/${filterId}`, 500);
   await page.route(`**/api/filters/${filterId}`, async (route) => {
     if (route.request().method() !== "PUT") {
       await route.continue();
@@ -3069,6 +3082,7 @@ test("Card Summary separates cutoff balances, card-side payments, credits, and c
 });
 
 test("Card Summary ignores stale selections and errors and recovers on retry", async ({ page, request }) => {
+  allowApiError("GET", "/api/reports/credit-card", 500);
   const cardIds: number[] = [];
   for (const name of ["F09 stale card A", "F09 stale card B"]) {
     const response = await request.post("/api/accounts", {

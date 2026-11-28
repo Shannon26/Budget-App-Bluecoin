@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { allowApiError, expect, test } from "./support/test";
 
 test("cash flow trend reconciles with the existing reports", async ({ page, request }) => {
   const accountResponse = await request.post("/api/accounts", {
@@ -28,6 +28,7 @@ test("cash flow trend reconciles with the existing reports", async ({ page, requ
 });
 
 test("cash flow report shows errors and recovers on retry", async ({ page }) => {
+  allowApiError("GET", "/api/reports/cash-flow-trend", 500);
   let fail = true;
   await page.route("**/api/reports/cash-flow-trend?*", async (route) => {
     if (fail) {

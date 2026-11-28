@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Request } from "./support/test";
 import type { BudgetState } from "../src/shared/types";
 
 const ACCOUNT_NAME = "F29 preferred-name account";
@@ -136,7 +136,7 @@ async function transactionDraft(page: Page) {
     amount: await page.getByTestId("transaction-amount").inputValue(),
     date: await form.locator('input[type="date"]').inputValue(),
     note: await form.locator('input[placeholder="What was it for?"]').inputValue(),
-    reconciled: await form.locator(".check-label input").isChecked(),
+    reconciled: await form.getByLabel("Reconciled", { exact: true }).isChecked(),
     labels: await form.locator(".label-option input:checked").evaluateAll((inputs) =>
       inputs.map((input) => input.getAttribute("data-testid")).sort(),
     ),
@@ -166,7 +166,7 @@ async function fillTransaction(
     await page.getByTestId(`transaction-label-${input.labelId}`).check();
   }
   if (input.reconciled) {
-    await form.locator(".check-label input").check();
+    await form.getByLabel("Reconciled", { exact: true }).check();
   }
 }
 
@@ -209,7 +209,7 @@ test("preferred unnamed transaction name persists locally and only fills saved b
   await form.locator('input[type="date"]').fill(DATE);
   await form.locator('input[placeholder="What was it for?"]').fill("F29 explicit note");
   await page.getByTestId(`transaction-label-${labelId}`).check();
-  await form.locator(".check-label input").check();
+  await form.getByLabel("Reconciled", { exact: true }).check();
 
   const preservedDraft = await transactionDraft(page);
   await preference.fill("F29 changed preference");

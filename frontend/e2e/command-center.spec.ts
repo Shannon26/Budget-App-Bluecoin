@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { allowApiError, expect, test, type APIRequestContext } from "./support/test";
 
 function localDateValue(): string {
   const date = new Date();
@@ -228,6 +228,7 @@ test("a failed prompt keeps the text and manual save still works", async ({
 }) => {
   const accountId = await createAccount(request, `CC recovery account ${Date.now()}`);
   await page.goto("/");
+  allowApiError("POST", "/api/draft/prompt", 500);
   await page.route("**/api/draft/prompt", async (route) => {
     await route.fulfill({
       status: 500,

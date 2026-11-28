@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
+import { allowApiError, expect, test, type APIRequestContext, type Page, type Request } from "./support/test";
 import type { BudgetState } from "../src/shared/types";
 
 const DATE = "2026-11-01";
@@ -386,6 +386,7 @@ test("failed and in-flight saves preserve drafts and both actions deduplicate re
   });
   const failureDraft = await transactionSnapshot(page);
   let failureCalls = 0;
+  allowApiError("POST", "/api/transactions", 500);
   await page.route("**/api/transactions", async (route) => {
     if (route.request().method() !== "POST") {
       await route.continue();

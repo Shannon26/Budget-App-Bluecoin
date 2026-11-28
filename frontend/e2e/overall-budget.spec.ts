@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { allowApiError, expect, test, type APIRequestContext } from "./support/test";
 
 function deferred() {
   let resolve!: () => void;
@@ -220,6 +220,8 @@ test("overall cap keeps loading error and stale month responses honest", async (
   const januaryFinished = deferred();
   let januaryLoads = 0;
   let februarySaveAttempts = 0;
+  allowApiError("GET", "/api/category-budgets", 500);
+  allowApiError("PUT", "/api/overall-budget", 500);
   await page.route(/\/api\/category-budgets\?month=2040-01$/, async (route) => {
     if (januaryLoads++ > 0) {
       await route.continue();

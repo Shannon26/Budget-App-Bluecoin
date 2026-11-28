@@ -182,10 +182,16 @@ Repeatable full browser test from the repository root:
 ./frontend/scripts/e2e.sh
 ```
 
-The script builds the backend, starts API/Vite on the required ports with a clean `/tmp/opencode/paisa-e2e.db`, runs Playwright, and stops both servers. To use another Chromium binary:
+The script builds the backend, then runs each single-member spec against its own disposable SQLite database and stub-only API/Vite pair on the required ports. It stops both servers after each spec and removes successful run directories. To use another Chromium binary:
 
 ```bash
 CHROME_PATH=/absolute/path/to/chromium ./frontend/scripts/e2e.sh
+```
+
+The integrated household suite uses the same isolation per test:
+
+```bash
+./frontend/scripts/household-e2e.sh
 ```
 
 The backend suite covers:

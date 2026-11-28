@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Request } from "./support/test";
 import type { BudgetState, NetEarningsReport } from "../src/shared/types";
 
 const SOURCE_NAME = "F24 swap checking";
@@ -254,7 +254,7 @@ test("transfer endpoint swaps are explicit, keyboard accessible, and persisted o
   });
   await page.getByTestId("submit-transfer").click();
   await createStarted.promise;
-  await expect(page.getByTestId("submit-transfer")).toContainText("Moving…");
+  await expect(page.getByTestId("submit-transfer")).toContainText("Submitting…");
   await expect(createSwap).toBeDisabled();
   releaseCreate.resolve();
   await expect(page.getByTestId("transfer-name")).toHaveValue("");

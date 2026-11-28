@@ -7,9 +7,8 @@ export default defineConfig({
       ? []
       : ["**/household-profile.spec.ts"],
   timeout: 60_000,
-  // All specs share one disposable SQLite file (see scripts/e2e.sh). Running
-  // files serially keeps one file's seeded accounts from perturbing another's
-  // cross-file totals and report snapshots.
+  // scripts/e2e.sh starts a fresh disposable SQLite backend for each spec.
+  // Tests remain serial so direct SQLite fixture edits stay deterministic.
   fullyParallel: false,
   workers: 1,
   reporter: "list",

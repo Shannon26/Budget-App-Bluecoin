@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { allowApiError, expect, test, type APIRequestContext, type Page } from "./support/test";
 
 function deferred() {
   let resolve!: () => void;
@@ -226,6 +226,7 @@ test("Label Report keeps loading stale error and retry states tied to the select
   const januaryFinished = deferred();
   let januaryCalls = 0;
   let marchCalls = 0;
+  allowApiError("GET", "/api/reports/labels", 500);
   await page.route("**/api/reports/labels?**", async (route) => {
     const month = new URL(route.request().url()).searchParams.get("month");
     if (month === monthA && januaryCalls++ === 0) {
