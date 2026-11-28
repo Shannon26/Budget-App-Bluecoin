@@ -77,8 +77,10 @@ RequestStatus = "pending" | "approved" | "declined" | "canceled"
 TransferRequestRecord { id, source_account_id, source_account_name, destination_account_id,
   destination_account_name, amount_minor, name, note, requested_date, sender_member_id,
   recipient_member_id, status, source_batch_id?, original_transfer_id?, created_at,
-  decided_at?, decided_by_member_id?, posted_transfer_id? }
-TransferRequestsResponse { incoming, outgoing, incoming_count, outgoing_count }
+  decided_at?, decided_by_member_id?, posted_transfer_id?,
+  can_reverse, already_reversed, is_legacy }
+TransferRequestsResponse { incoming, outgoing, incoming_count, outgoing_count,
+                           legacy_posted_transfers }
 DecisionResponse { request, posted_transfer_id?: number }
 NewTransferRequest (internal) { source_account_id, destination_account_id, amount_minor, name,
   note, requested_date, sender_member_id, recipient_member_id, source_batch_id?, original_transfer_id? }
@@ -133,7 +135,7 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 Frontend detects household mode from `/api/health`, verifies the token against
 `/api/household/members`, then persists the selected `paisa.memberId` / `paisa.memberToken` session.
 Data requests send both headers only after a session exists; there is no Member 1 or build-env
-fallback. Reversal capability fields are deferred to P1.1 and batch/saver attribution to P2.3.
+fallback. Batch/saver attribution remains deferred to P2.3.
 
 ## Save semantics
 

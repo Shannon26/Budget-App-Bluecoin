@@ -41,6 +41,9 @@ pub struct TransferRequestRecord {
     pub decided_at: Option<String>,
     pub decided_by_member_id: Option<i64>,
     pub posted_transfer_id: Option<i64>,
+    pub can_reverse: bool,
+    pub already_reversed: bool,
+    pub is_legacy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +66,7 @@ pub struct TransferRequestsResponse {
     pub outgoing: Vec<TransferRequestRecord>,
     pub incoming_count: usize,
     pub outgoing_count: usize,
+    pub legacy_posted_transfers: Vec<TransferRequestRecord>,
 }
 
 #[derive(Debug, Serialize)]

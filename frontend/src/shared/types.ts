@@ -525,6 +525,9 @@ export interface TransferRequestRecord {
   decided_at?: string | null;
   decided_by_member_id?: number | null;
   posted_transfer_id?: number | null;
+  can_reverse: boolean;
+  already_reversed: boolean;
+  is_legacy: boolean;
 }
 
 export interface TransferRequestsResponse {
@@ -532,6 +535,7 @@ export interface TransferRequestsResponse {
   outgoing: TransferRequestRecord[];
   incoming_count: number;
   outgoing_count: number;
+  legacy_posted_transfers: TransferRequestRecord[];
 }
 
 export interface DecisionResponse {

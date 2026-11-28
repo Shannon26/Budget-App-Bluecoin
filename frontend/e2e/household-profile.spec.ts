@@ -35,6 +35,56 @@ async function seedDraft(request: APIRequestContext, memberId: number, rowId: st
   expect(response.ok()).toBeTruthy();
 }
 
+async function submitCrossMemberTransfer(
+  request: APIRequestContext,
+  sourceId: number,
+  destinationId: number,
+) {
+  const draftResponse = await request.get("/api/draft", { headers: headers(1) });
+  const draft = await draftResponse.json();
+  const rowResponse = await request.post("/api/draft/rows", {
+    headers: headers(1),
+    data: {
+      row_id: "browser-cross-member",
+      ordinal: 1,
+      kind: "transfer",
+      name: "Browser approval transfer",
+      amount_minor: 5000,
+      date: "2026-11-28",
+      account_id: sourceId,
+      to_account_id: destinationId,
+      manual: true,
+    },
+  });
+  expect(rowResponse.ok()).toBeTruthy();
+  const saveResponse = await request.post("/api/draft/save", {
+    headers: headers(1),
+    data: { revision: draft.revision + 1 },
+  });
+  expect(saveResponse.ok()).toBeTruthy();
+  const receipt = await saveResponse.json();
+  expect(receipt.pending_request_ids).toHaveLength(1);
+}
+
+async function balances(request: APIRequestContext) {
+  const response = await request.get("/api/state", { headers: headers(1) });
+  const state = await response.json();
+  return Object.fromEntries(
+    state.accounts.map((account: { name: string; balance_minor: number }) => [
+      account.name,
+      account.balance_minor,
+    ]),
+  ) as Record<string, number>;
+}
+
+async function approvalBalances(request: APIRequestContext) {
+  const all = await balances(request);
+  return {
+    source: all["Approval source"],
+    destination: all["Approval destination"],
+  };
+}
+
 async function chooseProfile(page: Page, memberName: "Member A" | "Member B") {
   await page.getByTestId("profile-token").fill(token);
   await page.getByTestId("profile-verify").click();
@@ -104,6 +154,57 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   await page.reload();
   await expect(page.getByRole("dialog", { name: "Sign in to Paisa" })).toBeVisible();
   expect(requests.slice(requestCountBeforeReload).some((url) => url.endsWith("/api/state"))).toBe(false);
+});
+
+test("pending counts, approval timestamps, and reversal eligibility survive reopening", async ({ page, request }) => {
+  const sourceId = await createAccount(request, 1, "Approval source");
+  const destinationId = await createAccount(request, 2, "Approval destination");
+  await submitCrossMemberTransfer(request, sourceId, destinationId);
+  expect(await approvalBalances(request)).toEqual({ source: 100000, destination: 100000 });
+
+  await page.goto("/");
+  await chooseProfile(page, "Member B");
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
+  await page.getByTestId("cc-transfer-badge").click();
+  await expect(page.getByRole("heading", { name: "Incoming · 1 pending" })).toBeVisible();
+  await page.getByTestId("cc-approve").click();
+  await expect(page.getByTestId("cc-transfer-request")).toContainText("approved");
+  await page.locator(".cc-back").click();
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("0");
+  expect(await approvalBalances(request)).toEqual({ source: 95000, destination: 105000 });
+
+  await page.getByTestId("cc-transfer-badge").click();
+  await expect(page.getByTestId("cc-posted-transfer")).toContainText("Approved by You");
+  await expect(page.getByTestId("cc-posted-transfer")).toContainText("2026-11-28");
+  await expect(page.getByTestId("cc-reverse")).toHaveCount(1);
+  await page.getByTestId("cc-reverse").click();
+  await expect(
+    page.getByTestId("cc-transfer-request").filter({ hasText: "Status: pending" }),
+  ).toHaveCount(1);
+  await page.locator(".cc-back").click();
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("0");
+  expect(await approvalBalances(request)).toEqual({ source: 95000, destination: 105000 });
+
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member A");
+  await expect(page.getByTestId("cc-transfer-badge")).toContainText("1");
+  await page.getByTestId("cc-transfer-badge").click();
+  await expect(page.getByRole("heading", { name: "Incoming · 1 pending" })).toBeVisible();
+  await page.getByTestId("cc-approve").click();
+  await expect(
+    page.getByTestId("cc-transfer-request").filter({ hasText: "Status: pending" }),
+  ).toHaveCount(0);
+  expect(await approvalBalances(request)).toEqual({ source: 100000, destination: 100000 });
+
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("cc-transfer-badge").click();
+  await expect(page.getByTestId("cc-posted-transfer")).toContainText("Approval source");
+  await expect(page.getByTestId("cc-reverse")).toHaveCount(0);
+  await page.reload();
+  await page.getByTestId("cc-transfer-badge").click();
+  await expect(page.getByTestId("cc-posted-transfer")).toContainText("Approval source");
+  await expect(page.getByTestId("cc-reverse")).toHaveCount(0);
 });
 
 test("an expired session returns to token sign-in without a member fallback", async ({ page, request }) => {

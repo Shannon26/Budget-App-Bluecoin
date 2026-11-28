@@ -15,6 +15,7 @@ const emptyRequests: TransferRequestsResponse = {
   outgoing: [],
   incoming_count: 0,
   outgoing_count: 0,
+  legacy_posted_transfers: [],
 };
 
 export default function TransferReview({ onBack, onMessage, onChanged }: TransferReviewProps) {
@@ -96,6 +97,15 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
           {direction === "incoming" ? "From " : "To "}
           {memberName(direction === "incoming" ? request.sender_member_id : request.recipient_member_id)}
           {" · "}Effective {request.requested_date} · Status: {request.status}
+          {request.decided_at && (
+            <>
+              {" · "}Decided{" "}
+              <time dateTime={request.decided_at}>
+                {request.decided_at.replace("T", " ").slice(0, 16)}
+              </time>{" "}
+              by {memberName(request.decided_by_member_id ?? me)}
+            </>
+          )}
         </p>
         {request.note && <p className="cc-transfer-note">{request.note}</p>}
         <div className="cc-transfer-actions">
@@ -137,9 +147,16 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
     );
   }
 
-  const all = [...requests.incoming, ...requests.outgoing];
+  const all = [
+    ...requests.incoming,
+    ...requests.outgoing,
+    ...(requests.legacy_posted_transfers ?? []),
+  ];
   const posted = all.filter(
-    (request) => request.status === "approved" && request.posted_transfer_id !== null,
+    (request) =>
+      request.status === "approved" &&
+      request.posted_transfer_id !== null &&
+      request.original_transfer_id == null,
   );
 
   return (
@@ -161,7 +178,7 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
       )}
 
       <section className="cc-transfer-section">
-        <h2>Incoming ({requests.incoming_count})</h2>
+        <h2>Incoming · {requests.incoming_count} pending</h2>
         {requests.incoming.length === 0 ? (
           <p className="cc-field-hint">No incoming requests.</p>
         ) : (
@@ -170,7 +187,7 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
       </section>
 
       <section className="cc-transfer-section">
-        <h2>Outgoing ({requests.outgoing_count})</h2>
+        <h2>Outgoing · {requests.outgoing_count} pending</h2>
         {requests.outgoing.length === 0 ? (
           <p className="cc-field-hint">No outgoing requests.</p>
         ) : (
@@ -184,24 +201,41 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
           <p className="cc-field-hint">No approved cross-member transfers to reverse.</p>
         ) : (
           posted.map((request) => (
-            <article className="cc-transfer-request cc-transfer-posted" key={`posted-${request.id}`}>
+            <article
+              className="cc-transfer-request cc-transfer-posted"
+              data-testid={request.is_legacy ? "cc-legacy-transfer" : "cc-posted-transfer"}
+              key={`posted-${request.is_legacy ? "legacy" : "request"}-${request.id}`}
+            >
               <div className="cc-transfer-top">
                 <strong>{request.name || "Transfer"}</strong>
                 <span className="cc-transfer-amount">{formatMinor(request.amount_minor)}</span>
               </div>
               <p className="cc-transfer-route">
                 {request.source_account_name} → {request.destination_account_name} · Effective{" "}
-                {request.requested_date} · Approved by {memberName(request.decided_by_member_id ?? me)}
+                {request.requested_date}
+                {request.is_legacy
+                  ? " · Legacy posted transfer"
+                  : ` · Approved by ${memberName(request.decided_by_member_id ?? me)}`}
+                {request.decided_at && (
+                  <>
+                    {" · "}
+                    <time dateTime={request.decided_at}>
+                      {request.decided_at.replace("T", " ").slice(0, 16)}
+                    </time>
+                  </>
+                )}
               </p>
-              <button
-                className="cc-button"
-                data-testid="cc-reverse"
-                type="button"
-                disabled={busy}
-                onClick={() => void act("reverse", request.posted_transfer_id!)}
-              >
-                Reverse this transfer
-              </button>
+              {request.can_reverse && (
+                <button
+                  className="cc-button"
+                  data-testid="cc-reverse"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act("reverse", request.posted_transfer_id!)}
+                >
+                  Reverse this transfer
+                </button>
+              )}
             </article>
           ))
         )}

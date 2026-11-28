@@ -5,6 +5,7 @@ use crate::models::*;
 use chrono::Utc;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Executor, Row, Sqlite, SqliteConnection};
+use std::collections::HashSet;
 
 /// Module-level entry point used by the Command Center batch save, which
 /// calls this helper by its module path inside its own transaction.
@@ -72,6 +73,9 @@ impl Store {
             decided_at: row.try_get("decided_at")?,
             decided_by_member_id: row.try_get("decided_by_member_id")?,
             posted_transfer_id: row.try_get("posted_transfer_id")?,
+            can_reverse: false,
+            already_reversed: false,
+            is_legacy: false,
         })
     }
 
@@ -242,15 +246,107 @@ impl Store {
             .map_err(|_| AppError::Conflict("pending request count is too large".to_string()))
     }
 
-    /// Incoming and outgoing requests for a member, newest first.
+    fn annotate_reversal_eligibility(
+        request: &mut TransferRequestRecord,
+        member_id: i64,
+        reversed_transfer_ids: &HashSet<i64>,
+    ) {
+        request.already_reversed = request
+            .posted_transfer_id
+            .is_some_and(|id| reversed_transfer_ids.contains(&id));
+        request.can_reverse = request.status == RequestStatus::Approved
+            && request.original_transfer_id.is_none()
+            && request.posted_transfer_id.is_some()
+            && request.recipient_member_id == member_id
+            && !request.already_reversed;
+    }
+
+    async fn legacy_posted_transfers(&self) -> AppResult<Vec<TransferRequestRecord>> {
+        let rows = sqlx::query(
+            "SELECT t.id, t.from_account_id, src.name AS source_account_name,
+                    t.to_account_id, dst.name AS destination_account_name,
+                    t.amount_minor, t.name, t.note, t.occurred_at,
+                    src.owner_member_id AS source_owner_member_id,
+                    dst.owner_member_id AS destination_owner_member_id
+             FROM transfers t
+             JOIN accounts src ON src.id = t.from_account_id
+             JOIN accounts dst ON dst.id = t.to_account_id
+             WHERE src.owner_member_id IS NOT NULL
+               AND dst.owner_member_id IS NOT NULL
+               AND src.owner_member_id <> dst.owner_member_id
+               AND NOT EXISTS (
+                   SELECT 1 FROM transfer_requests tr WHERE tr.posted_transfer_id = t.id
+               )
+             ORDER BY t.occurred_at DESC, t.id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let source_owner: i64 = row.try_get("source_owner_member_id")?;
+                let destination_owner: i64 = row.try_get("destination_owner_member_id")?;
+                let occurred_at: String = row.try_get("occurred_at")?;
+                let transfer_id: i64 = row.try_get("id")?;
+                Ok(TransferRequestRecord {
+                    id: transfer_id,
+                    source_account_id: row.try_get("from_account_id")?,
+                    source_account_name: row.try_get("source_account_name")?,
+                    destination_account_id: row.try_get("to_account_id")?,
+                    destination_account_name: row.try_get("destination_account_name")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    name: row.try_get("name")?,
+                    note: row.try_get("note")?,
+                    requested_date: date_only(&occurred_at).unwrap_or(occurred_at.clone()),
+                    sender_member_id: source_owner,
+                    recipient_member_id: destination_owner,
+                    status: RequestStatus::Approved,
+                    source_batch_id: None,
+                    original_transfer_id: None,
+                    created_at: occurred_at,
+                    decided_at: None,
+                    decided_by_member_id: None,
+                    posted_transfer_id: Some(transfer_id),
+                    can_reverse: false,
+                    already_reversed: false,
+                    is_legacy: true,
+                })
+            })
+            .collect::<AppResult<Vec<_>>>()
+    }
+
+    /// Incoming and outgoing requests for a member, newest first. Counts include
+    /// pending requests only; historical decisions remain visible in the lists.
     pub async fn list_requests(&self, member_id: i64) -> AppResult<TransferRequestsResponse> {
-        let incoming = self.requests_for(member_id, true).await?;
-        let outgoing = self.requests_for(member_id, false).await?;
+        let mut incoming = self.requests_for(member_id, true).await?;
+        let mut outgoing = self.requests_for(member_id, false).await?;
+        let mut legacy_posted_transfers = self.legacy_posted_transfers().await?;
+        let reversed_transfer_ids = sqlx::query_scalar::<_, i64>(
+            "SELECT original_transfer_id FROM transfer_requests
+             WHERE status = 'approved' AND original_transfer_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        for request in incoming
+            .iter_mut()
+            .chain(outgoing.iter_mut())
+            .chain(legacy_posted_transfers.iter_mut())
+        {
+            Self::annotate_reversal_eligibility(request, member_id, &reversed_transfer_ids);
+        }
         Ok(TransferRequestsResponse {
-            incoming_count: incoming.len(),
-            outgoing_count: outgoing.len(),
+            incoming_count: incoming
+                .iter()
+                .filter(|request| request.status == RequestStatus::Pending)
+                .count(),
+            outgoing_count: outgoing
+                .iter()
+                .filter(|request| request.status == RequestStatus::Pending)
+                .count(),
             incoming,
             outgoing,
+            legacy_posted_transfers,
         })
     }
 
@@ -424,6 +520,19 @@ impl Store {
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("transfer {transfer_id} was not found")))?;
+
+        let is_reversal = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM transfer_requests
+             WHERE posted_transfer_id = ? AND original_transfer_id IS NOT NULL",
+        )
+        .bind(transfer_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if is_reversal > 0 {
+            return Err(AppError::Conflict(
+                "a reversal transfer cannot itself be reversed".to_string(),
+            ));
+        }
 
         let from_account_id: i64 = original.try_get("from_account_id")?;
         let to_account_id: i64 = original.try_get("to_account_id")?;
