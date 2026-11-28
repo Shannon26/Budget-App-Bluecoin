@@ -247,6 +247,17 @@ pub struct AliasRequest {
     pub alias: String,
     pub account_id: Option<i64>,
     pub proposed_row_id: Option<String>,
+    #[serde(default)]
+    pub target_role: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemberAliasView {
+    pub alias: String,
+    pub account_id: Option<i64>,
+    pub account_name: Option<String>,
+    pub proposed_row_id: Option<String>,
+    pub owner_member_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]

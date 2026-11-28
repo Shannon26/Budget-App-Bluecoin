@@ -301,6 +301,7 @@ fn budget_row(body: &Value, category_id: i64) -> &Value {
 }
 
 mod accounts;
+mod aliases;
 mod assistant;
 mod assistant_usage;
 mod budgets;

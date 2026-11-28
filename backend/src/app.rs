@@ -264,6 +264,10 @@ pub(crate) fn build_router_with(
             "/api/draft/remember-alias",
             post(routes::drafts::remember_alias),
         )
+        .route(
+            "/api/draft/aliases",
+            axum::routing::get(routes::drafts::list_aliases).delete(routes::drafts::delete_alias),
+        )
         .route("/api/draft/discard", post(routes::drafts::discard))
         .route("/api/draft/save", post(routes::drafts::save))
         .route(

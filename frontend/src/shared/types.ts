@@ -481,6 +481,8 @@ export interface OkResponse {
 export interface AssistantNamedRef {
   id: number;
   name: string;
+  owner_name?: string | null;
+  read_only?: boolean;
 }
 
 export interface AssistantCategoryRef {
@@ -552,6 +554,14 @@ export interface Member {
   id: number;
   name: string;
   is_designated: boolean;
+}
+
+export interface MemberAliasView {
+  alias: string;
+  account_id: number | null;
+  account_name: string | null;
+  proposed_row_id: string | null;
+  owner_member_id: number | null;
 }
 
 export interface HouseholdAccount {

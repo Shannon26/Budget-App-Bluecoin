@@ -473,7 +473,9 @@ const SYSTEM_PROMPT: &str =
     allowlisted JSON object containing the submitted text, the local date, current unsaved rows, \
     and permitted saved account and category names. Resolve references using only that context; \
     ask for clarification instead of guessing when an account, date, amount, or row reference is \
-    ambiguous. Return only JSON that matches the supplied strict schema. Use snake_case row kinds \
+    ambiguous. Account names marked read_only belong to another member: use them only as a transfer \
+    destination, never as an expense, income, or transfer sending account. Return only JSON that \
+    matches the supplied strict schema. Use snake_case row kinds \
     (expense, income, transfer, new_account) and statuses (ready, needs_input), positive integer \
     paise for amounts, and YYYY-MM-DD dates. Set manual=false and source=assistant for new rows, \
     and preserve manual=true and existing row_id and ordinal fields on edits.";

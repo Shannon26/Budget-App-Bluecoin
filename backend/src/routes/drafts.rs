@@ -1,8 +1,14 @@
 use crate::app::AppState;
 use crate::error::AppResult;
 use crate::models::*;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AliasDeleteQuery {
+    pub alias: String,
+}
 
 pub(crate) async fn load_draft(
     State(state): State<AppState>,
@@ -21,7 +27,7 @@ pub(crate) async fn append_prompt(
     member: MemberId,
     Json(body): Json<PromptRequest>,
 ) -> AppResult<Json<DraftResponse>> {
-    let draft = state
+    let mut draft = state
         .store
         .append_member_prompt(
             member.0,
@@ -31,17 +37,25 @@ pub(crate) async fn append_prompt(
             state.identity.household_enabled,
         )
         .await?;
+    state
+        .store
+        .prepare_draft_for_assistant(member.0, &mut draft, state.identity.household_enabled)
+        .await?;
     let (account_names, category_names) = state
         .store
         .draft_context(member.0, &draft, state.identity.household_enabled)
         .await?;
-    let request = AssistantRequest {
+    let mut request = AssistantRequest {
         text: body.text,
         local_date: draft.local_date.clone(),
         rows: draft.rows.clone(),
         account_names,
         category_names,
     };
+    state
+        .store
+        .redact_assistant_aliases(member.0, &mut request)
+        .await?;
 
     let Some(mut proposal) = state
         .assistant
@@ -160,8 +174,31 @@ pub(crate) async fn remember_alias(
 ) -> AppResult<Json<OkResponse>> {
     state
         .store
-        .remember_alias(member.0, &body.alias, body.account_id, body.proposed_row_id)
+        .remember_alias(
+            member.0,
+            &body.alias,
+            body.account_id,
+            body.proposed_row_id,
+            body.target_role,
+            state.identity.household_enabled,
+        )
         .await?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+pub(crate) async fn list_aliases(
+    State(state): State<AppState>,
+    member: MemberId,
+) -> AppResult<Json<Vec<MemberAliasView>>> {
+    Ok(Json(state.store.list_aliases(member.0).await?))
+}
+
+pub(crate) async fn delete_alias(
+    State(state): State<AppState>,
+    member: MemberId,
+    Query(query): Query<AliasDeleteQuery>,
+) -> AppResult<Json<OkResponse>> {
+    state.store.delete_alias(member.0, &query.alias).await?;
     Ok(Json(OkResponse { ok: true }))
 }
 

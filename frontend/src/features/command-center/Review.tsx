@@ -116,17 +116,54 @@ function RowEditor({ row, accounts, categories, accountTypes, draftRows, onSave,
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [aliasSaved, setAliasSaved] = useState(false);
+  const [destinationAliasSaved, setDestinationAliasSaved] = useState(false);
 
   const rememberedName = row.account_name?.trim() ?? "";
-  const canRememberAlias =
-    rememberedName.length > 0 && accountValue.length > 0 && !accountValue.startsWith("proposed:");
+  const rememberedDestinationName = row.to_account_name?.trim() ?? "";
+  const canRememberAlias = rememberedName.length > 0 && accountValue.length > 0;
+  const canRememberDestinationAlias =
+    kind === "transfer" && rememberedDestinationName.length > 0 && toAccountValue.length > 0;
 
   async function rememberAlias() {
     if (!canRememberAlias) return;
     setFormError(null);
     try {
-      await api.rememberAlias(rememberedName, Number(accountValue));
+      if (accountValue.startsWith("proposed:")) {
+        await api.rememberAlias(
+          rememberedName,
+          undefined,
+          accountValue.slice("proposed:".length),
+          "source",
+        );
+      } else {
+        await api.rememberAlias(rememberedName, Number(accountValue), undefined, "source");
+      }
       setAliasSaved(true);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not remember that nickname.");
+    }
+  }
+
+  async function rememberDestinationAlias() {
+    if (!canRememberDestinationAlias) return;
+    setFormError(null);
+    try {
+      if (toAccountValue.startsWith("proposed:")) {
+        await api.rememberAlias(
+          rememberedDestinationName,
+          undefined,
+          toAccountValue.slice("proposed:".length),
+          "destination",
+        );
+      } else {
+        await api.rememberAlias(
+          rememberedDestinationName,
+          Number(toAccountValue),
+          undefined,
+          "destination",
+        );
+      }
+      setDestinationAliasSaved(true);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Could not remember that nickname.");
     }
@@ -358,6 +395,18 @@ function RowEditor({ row, accounts, categories, accountTypes, draftRows, onSave,
                   ))}
                 </select>
               </label>
+            )}
+            {canRememberDestinationAlias && (
+              <button
+                className="cc-button cc-remember-alias"
+                data-testid="cc-remember-destination-alias"
+                type="button"
+                onClick={() => void rememberDestinationAlias()}
+              >
+                {destinationAliasSaved
+                  ? `Remembered ${rememberedDestinationName}`
+                  : `Remember ${rememberedDestinationName} for this receiving account`}
+              </button>
             )}
             {kind !== "transfer" && (
               <label className="cc-edit-field">

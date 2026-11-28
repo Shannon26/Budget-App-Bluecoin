@@ -49,7 +49,9 @@ DraftPrompt { submission_id, seq, role, text, created_at }
 PromptRequest { text, client_prompt_id, local_date?: string }
 SaveRequest { revision: number }
 AssignAccountRequest { row_ids: string[], account_id: number }
-AliasRequest { alias: string, account_id?: number, proposed_row_id?: string }
+AliasRequest { alias: string, account_id?: number, proposed_row_id?: string,
+               target_role?: "source" | "destination" }
+MemberAliasView { alias, account_id?, account_name?, proposed_row_id?, owner_member_id? }
 DraftResponse { draft, message?: string, clarification?: string }
 SaveReceipt { batch_id, member_id, revision, accounts_created: number[], entry_ids: number[],
               transfer_ids: number[], pending_request_ids: number[], created_at }
@@ -59,7 +61,8 @@ OkResponse { ok: true }
 ### Assistant
 
 ```
-AssistantRequest { text, local_date, rows: DraftRow[], account_names: {id,name}[],
+AssistantRequest { text, local_date, rows: DraftRow[],
+                   account_names: {id,name,owner_name?,read_only}[],
                    category_names: {id,name,kind}[] }
 AssistantProposal { rows: DraftRow[], edits: {row_id, row: DraftRow}[], message, clarification? }
 
@@ -122,6 +125,8 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 | DELETE | `/draft/rows/:row_id` | `Draft` |
 | POST | `/draft/rows/assign-account` | `Draft` |
 | POST | `/draft/remember-alias` | `OkResponse` |
+| GET | `/draft/aliases` | `MemberAliasView[]` (current member only) |
+| DELETE | `/draft/aliases?alias=` | `OkResponse` |
 | POST | `/draft/discard` | `OkResponse` |
 | POST | `/draft/save` | `SaveReceipt` (idempotent per member+revision) |
 | GET | `/transfer-requests` | `TransferRequestsResponse` |
@@ -138,7 +143,9 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 Frontend detects household mode from `/api/health`, verifies the token against
 `/api/household/members`, then persists the selected `paisa.memberId` / `paisa.memberToken` session.
 Data requests send both headers only after a session exists; there is no Member 1 or build-env
-fallback. Batch/saver attribution remains deferred to P2.3.
+fallback. Personal aliases resolve locally before provider serialization; raw nickname catalog
+strings are redacted from provider input. Other-member accounts are marked `read_only` and may be
+used only as transfer destinations. Batch/saver attribution remains deferred to P2.3.
 
 ## Save semantics
 

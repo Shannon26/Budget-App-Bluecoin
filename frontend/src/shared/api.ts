@@ -23,6 +23,7 @@ import type {
   LedgerEntry,
   LedgerPage,
   Member,
+  MemberAliasView,
   MonthlyCategoryBudgets,
   NetEarningsReport,
   OkResponse,
@@ -367,14 +368,25 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ row_ids: rowIds, account_id: accountId }),
     }),
-  rememberAlias: (alias: string, accountId?: number, proposedRowId?: string) =>
+  rememberAlias: (
+    alias: string,
+    accountId?: number,
+    proposedRowId?: string,
+    targetRole: "source" | "destination" = "source",
+  ) =>
     request<OkResponse>("/draft/remember-alias", {
       method: "POST",
       body: JSON.stringify({
         alias,
         account_id: accountId,
         proposed_row_id: proposedRowId,
+        target_role: targetRole,
       }),
+    }),
+  aliases: () => request<MemberAliasView[]>("/draft/aliases"),
+  deleteAlias: (alias: string) =>
+    request<OkResponse>(`/draft/aliases?alias=${encodeURIComponent(alias)}`, {
+      method: "DELETE",
     }),
   discardDraft: () => request<OkResponse>("/draft/discard", { method: "POST" }),
   saveDraft: (revision: number) =>

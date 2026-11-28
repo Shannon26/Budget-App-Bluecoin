@@ -614,3 +614,80 @@ async fn a_different_response_model_is_rejected_but_its_cost_is_kept() {
     assert!(response["draft"]["rows"].as_array().unwrap().is_empty());
     assert_eq!(usage(&app).await["total_cost_usd"], "0.0004");
 }
+
+#[tokio::test]
+async fn aliases_resolve_locally_and_raw_nicknames_never_reach_the_provider() {
+    let identity = IdentityConfig {
+        household_enabled: true,
+        shared_token: Some("test-token".to_string()),
+        default_member_id: 1,
+    };
+    let (app, _pool, _directory, server) = setup_mock(identity).await;
+    let (status, created) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/accounts",
+        json!({ "name": "Provider visible account", "opening_balance_minor": 100000 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let account_id = created["id"].as_i64().unwrap();
+    let (status, _) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/draft/remember-alias",
+        json!({ "alias": "Private Nickname", "account_id": account_id, "target_role": "source" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, draft) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/draft/rows",
+        json!({
+            "row_id": "private-alias-row",
+            "kind": "expense",
+            "name": "Synthetic alias row",
+            "amount_minor": 100,
+            "date": "2026-11-28",
+            "account_name": " private   NICKNAME ",
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["rows"][0]["account_id"], account_id);
+    server.push(valid_completion(
+        "gen-alias-privacy",
+        "Synthetic alias proposal",
+        account_id,
+        Some("0.0001"),
+    ));
+    let (status, response) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Synthetic PRIVATE   nickname privacy check",
+            "client_prompt_id": "alias-privacy",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let payload = requests[0].body.to_string();
+    assert!(!payload.to_lowercase().contains("private nickname"));
+    assert!(!payload.to_lowercase().contains("private   nickname"));
+    assert!(payload.contains("Provider visible account"));
+    let context: Value =
+        serde_json::from_str(requests[0].body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(context["rows"][0]["account_id"], account_id);
+    assert_eq!(context["rows"][0]["account_name"], Value::Null);
+    assert_eq!(context["account_names"][0]["read_only"], false);
+}

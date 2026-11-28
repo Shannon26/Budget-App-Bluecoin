@@ -244,6 +244,49 @@ test("a failed prompt keeps the text and manual save still works", async ({
   ).toHaveCount(1);
 });
 
+test("proposed accounts can be remembered as personal aliases", async ({ page, request }) => {
+  await request.post("/api/draft/rows", {
+    data: {
+      row_id: "alias-proposed-account",
+      ordinal: 1,
+      kind: "new_account",
+      name: "Proposed alias account",
+      amount_minor: null,
+      date: localDateValue(),
+      manual: true,
+      account_type: "cash",
+      opening_balance_minor: 100000,
+    },
+  });
+  await request.post("/api/draft/rows", {
+    data: {
+      ...draftRow({
+        row_id: "alias-proposed-expense",
+        ordinal: 2,
+        kind: "expense",
+        name: "Proposed alias expense",
+        amount_minor: 100,
+        date: localDateValue(),
+      }),
+      account_name: "Draft Nickname",
+      proposed_row_id: "alias-proposed-account",
+    },
+  });
+  await page.goto("/");
+  await page.getByTestId("cc-continue-draft").click();
+  await page.getByTestId("cc-review-row").nth(1).getByTestId("cc-row-edit").click();
+  await expect(page.getByTestId("cc-remember-alias")).toBeVisible();
+  await page.getByTestId("cc-remember-alias").click();
+  const aliases = await (await request.get("/api/draft/aliases")).json();
+  expect(aliases).toEqual([
+    expect.objectContaining({
+      alias: "draft nickname",
+      proposed_row_id: "alias-proposed-account",
+      account_id: null,
+    }),
+  ]);
+});
+
 test("new-account editor exposes all types, card metadata, and backend-matching balance previews", async ({ page, request }) => {
   const accountName = `P1 card ${Date.now()}`;
   await page.goto("/");

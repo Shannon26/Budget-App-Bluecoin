@@ -17,6 +17,8 @@ pub struct AssistantRequest {
 pub struct AssistantAccountName {
     pub id: i64,
     pub name: String,
+    pub owner_name: Option<String>,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

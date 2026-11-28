@@ -69,6 +69,59 @@ fn names_match(left: Option<&str>, right: &str) -> bool {
     left.is_some_and(|value| value.trim().eq_ignore_ascii_case(right.trim()))
 }
 
+fn normalize_alias(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn replace_alias_phrase(input: &str, alias: &str, replacement: &str) -> String {
+    let alias_words = alias.split_whitespace().collect::<Vec<_>>();
+    if alias_words.is_empty() {
+        return input.to_string();
+    }
+    let mut words = Vec::<(usize, usize, &str)>::new();
+    let mut start = None;
+    for (index, character) in input.char_indices() {
+        if character.is_whitespace() {
+            if let Some(word_start) = start.take() {
+                words.push((word_start, index, &input[word_start..index]));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(word_start) = start {
+        words.push((word_start, input.len(), &input[word_start..]));
+    }
+    let mut output = String::new();
+    let mut cursor = 0;
+    let mut index = 0;
+    while index < words.len() {
+        let matches = index + alias_words.len() <= words.len()
+            && alias_words
+                .iter()
+                .zip(&words[index..])
+                .all(|(expected, (_, _, actual))| expected.eq_ignore_ascii_case(actual));
+        if matches {
+            output.push_str(&input[cursor..words[index].0]);
+            output.push_str(replacement);
+            cursor = words[index + alias_words.len() - 1].1;
+            index += alias_words.len();
+        } else {
+            index += 1;
+        }
+    }
+    if cursor == 0 {
+        input.to_string()
+    } else {
+        output.push_str(&input[cursor..]);
+        output
+    }
+}
+
 fn push_row_issue(row: &mut DraftRow, issue: &str) {
     if !row.issues.iter().any(|existing| existing == issue) {
         row.issues.push(issue.to_string());
@@ -214,6 +267,16 @@ impl Store {
             .filter(|row| row.kind == DraftRowKind::NewAccount)
             .map(|row| row.row_id.clone())
             .collect::<HashSet<_>>();
+        let mut proposed_names = HashMap::<String, Vec<String>>::new();
+        for row in rows
+            .iter()
+            .filter(|row| row.kind == DraftRowKind::NewAccount)
+        {
+            proposed_names
+                .entry(normalize_alias(&row.name))
+                .or_default()
+                .push(row.row_id.clone());
+        }
         let categories = sqlx::query_as::<_, (i64, String, Option<String>)>(
             "SELECT id, kind, archived_at FROM categories",
         )
@@ -233,10 +296,21 @@ impl Store {
             .fetch_all(&mut *executor)
             .await?
         {
-            names
-                .entry(name.trim().to_lowercase())
+            names.entry(normalize_alias(&name)).or_default().push(id);
+        }
+        let mut aliases = HashMap::<String, Vec<(Option<i64>, Option<String>)>>::new();
+        for (alias, account_id, proposed_row_id) in
+            sqlx::query_as::<_, (String, Option<i64>, Option<String>)>(
+                "SELECT alias, account_id, proposed_row_id FROM member_aliases WHERE member_id = ?",
+            )
+            .bind(member_id)
+            .fetch_all(&mut *executor)
+            .await?
+        {
+            aliases
+                .entry(normalize_alias(&alias))
                 .or_default()
-                .push(id);
+                .push((account_id, proposed_row_id));
         }
         let endpoint_identity = |id: Option<i64>, proposed: Option<&str>, name: Option<&str>| {
             if let Some(id) = id {
@@ -262,13 +336,124 @@ impl Store {
             if let Some(proposed) = proposed {
                 return new_account_ids.contains(proposed).then_some(member_id);
             }
-            let ids = name.and_then(|name| names.get(&name.trim().to_lowercase()))?;
+            let ids = name.and_then(|name| names.get(&normalize_alias(name)))?;
             (ids.len() == 1)
                 .then(|| owners.get(&ids[0]).copied().flatten())
                 .flatten()
         };
         for row in rows {
+            let mut alias_issue = None;
+            if row.kind != DraftRowKind::NewAccount {
+                if enforce
+                    && row
+                        .account_id
+                        .is_some_and(|id| owners.get(&id).copied().flatten() != Some(member_id))
+                {
+                    alias_issue = Some("Choose one of your own accounts for this row");
+                }
+                if row.account_id.is_none() && row.proposed_row_id.is_none() {
+                    if let Some(name) = row.account_name.as_deref() {
+                        let normalized = normalize_alias(name);
+                        match aliases.get(&normalized) {
+                            Some(targets) if targets.len() == 1 => {
+                                let (account_id, proposed_row_id) = &targets[0];
+                                if let Some(account_id) = account_id {
+                                    let owner = owners.get(account_id).copied().flatten();
+                                    if !enforce || owner == Some(member_id) {
+                                        row.account_id = Some(*account_id);
+                                        row.account_name = None;
+                                    } else {
+                                        alias_issue = Some(
+                                            "This nickname targets another member’s account and can only be used as a transfer destination",
+                                        );
+                                    }
+                                } else if let Some(proposed_row_id) = proposed_row_id {
+                                    row.proposed_row_id = Some(proposed_row_id.clone());
+                                    row.account_name = None;
+                                }
+                            }
+                            Some(_) => {
+                                alias_issue = Some("This nickname is ambiguous");
+                            }
+                            None => {
+                                if let Some(ids) = proposed_names.get(&normalized) {
+                                    if ids.len() == 1 {
+                                        row.proposed_row_id = Some(ids[0].clone());
+                                        row.account_name = None;
+                                    } else {
+                                        alias_issue = Some("Account name is ambiguous");
+                                    }
+                                } else {
+                                    match names.get(&normalized) {
+                                        Some(ids) if ids.len() == 1 => {
+                                            if enforce
+                                                && owners.get(&ids[0]).copied().flatten()
+                                                    != Some(member_id)
+                                            {
+                                                alias_issue = Some(
+                                                    "Choose one of your own accounts for this row",
+                                                );
+                                            }
+                                        }
+                                        Some(_) => alias_issue = Some("Account name is ambiguous"),
+                                        None => alias_issue = Some("Account name was not found"),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if row.kind == DraftRowKind::Transfer
+                    && row.to_account_id.is_none()
+                    && row.to_proposed_row_id.is_none()
+                {
+                    if let Some(name) = row.to_account_name.as_deref() {
+                        let normalized = normalize_alias(name);
+                        match aliases.get(&normalized) {
+                            Some(targets) if targets.len() == 1 => {
+                                let (account_id, proposed_row_id) = &targets[0];
+                                if let Some(account_id) = account_id {
+                                    let owner = owners.get(account_id).copied().flatten();
+                                    if !enforce || owner.is_some() {
+                                        row.to_account_id = Some(*account_id);
+                                        row.to_account_name = None;
+                                    } else {
+                                        alias_issue = Some(
+                                            "This nickname targets an account without an owner",
+                                        );
+                                    }
+                                } else if let Some(proposed_row_id) = proposed_row_id {
+                                    row.to_proposed_row_id = Some(proposed_row_id.clone());
+                                    row.to_account_name = None;
+                                }
+                            }
+                            Some(_) => {
+                                alias_issue = Some("This nickname is ambiguous");
+                            }
+                            None => {
+                                if let Some(ids) = proposed_names.get(&normalized) {
+                                    if ids.len() == 1 {
+                                        row.to_proposed_row_id = Some(ids[0].clone());
+                                        row.to_account_name = None;
+                                    } else {
+                                        alias_issue = Some("Account name is ambiguous");
+                                    }
+                                } else {
+                                    match names.get(&normalized) {
+                                        Some(ids) if ids.len() == 1 => {}
+                                        Some(_) => alias_issue = Some("Account name is ambiguous"),
+                                        None => alias_issue = Some("Account name was not found"),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             row.refresh_issues();
+            if let Some(issue) = alias_issue {
+                push_row_issue(row, issue);
+            }
             if row.kind == DraftRowKind::NewAccount {
                 row.account_id = None;
                 row.account_name = None;
@@ -555,25 +740,65 @@ impl Store {
     }
 
     /// Persist a personal nickname only after the member made an explicit
-    /// choice. Exactly one target must be supplied.
+    /// choice. Other-member accounts are valid only as transfer destinations.
     pub async fn remember_alias(
         &self,
         member_id: i64,
         alias: &str,
         account_id: Option<i64>,
         proposed_row_id: Option<String>,
+        target_role: Option<String>,
+        enforce: bool,
     ) -> AppResult<()> {
         if account_id.is_some() == proposed_row_id.is_some() {
             return Err(AppError::BadRequest(
                 "choose exactly one account or proposed account".to_string(),
             ));
         }
-        let alias = alias.trim();
-        if alias.is_empty() {
-            return Err(AppError::BadRequest("alias is required".to_string()));
+        let alias = normalize_alias(alias);
+        if alias.is_empty() || alias.chars().count() > 80 {
+            return Err(AppError::BadRequest(
+                "alias must be between 1 and 80 characters".to_string(),
+            ));
         }
+        let role = target_role.as_deref().unwrap_or("source");
+        if role != "source" && role != "destination" {
+            return Err(AppError::BadRequest(
+                "alias target role must be source or destination".to_string(),
+            ));
+        }
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(account_id) = account_id {
-            Store::load_account(&self.pool, account_id).await?;
+            let owner = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT owner_member_id FROM accounts WHERE id = ?",
+            )
+            .bind(account_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("account {account_id} was not found")))?;
+            if enforce
+                && (role == "source" && owner != Some(member_id)
+                    || role == "destination" && owner.is_none())
+            {
+                return Err(AppError::Conflict(
+                    "this nickname target is not available for the selected row".to_string(),
+                ));
+            }
+        }
+        if let Some(proposed_row_id) = proposed_row_id.as_deref() {
+            let exists = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM draft_rows
+                 WHERE member_id = ? AND row_id = ? AND kind = 'new_account'",
+            )
+            .bind(member_id)
+            .bind(proposed_row_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if exists == 0 {
+                return Err(AppError::BadRequest(
+                    "proposed account was not found in this draft".to_string(),
+                ));
+            }
         }
         sqlx::query(
             "INSERT INTO member_aliases (member_id, alias, account_id, proposed_row_id, created_at)
@@ -583,12 +808,164 @@ impl Store {
                 proposed_row_id = excluded.proposed_row_id",
         )
         .bind(member_id)
-        .bind(alias)
+        .bind(&alias)
         .bind(account_id)
         .bind(proposed_row_id)
         .bind(now_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_aliases(&self, member_id: i64) -> AppResult<Vec<MemberAliasView>> {
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                Option<i64>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+            ),
+        >(
+            "SELECT ma.alias, ma.account_id, a.name, ma.proposed_row_id, a.owner_member_id
+             FROM member_aliases ma
+             LEFT JOIN accounts a ON a.id = ma.account_id
+             WHERE ma.member_id = ?
+             ORDER BY ma.alias",
+        )
+        .bind(member_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(
+                |(alias, account_id, account_name, proposed_row_id, owner_member_id)| {
+                    Ok(MemberAliasView {
+                        alias,
+                        account_id,
+                        account_name,
+                        proposed_row_id,
+                        owner_member_id,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    pub async fn delete_alias(&self, member_id: i64, alias: &str) -> AppResult<()> {
+        let normalized = normalize_alias(alias);
+        let stored =
+            sqlx::query_as::<_, (String,)>("SELECT alias FROM member_aliases WHERE member_id = ?")
+                .bind(member_id)
+                .fetch_all(&self.pool)
+                .await?;
+        for (stored_alias,) in stored {
+            if normalize_alias(&stored_alias) == normalized {
+                sqlx::query("DELETE FROM member_aliases WHERE member_id = ? AND alias = ?")
+                    .bind(member_id)
+                    .bind(stored_alias)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn prepare_draft_for_assistant(
+        &self,
+        member_id: i64,
+        draft: &mut Draft,
+        enforce: bool,
+    ) -> AppResult<()> {
+        let mut connection = self.pool.acquire().await?;
+        Self::refresh_draft_rows_in(&mut connection, member_id, enforce, &mut draft.rows).await
+    }
+
+    pub async fn redact_assistant_aliases(
+        &self,
+        member_id: i64,
+        request: &mut AssistantRequest,
+    ) -> AppResult<()> {
+        let rows = sqlx::query_as::<_, (String, Option<i64>, Option<String>, Option<String>)>(
+            "SELECT ma.alias, ma.account_id, ma.proposed_row_id, a.name
+             FROM member_aliases ma
+             LEFT JOIN accounts a ON a.id = ma.account_id
+             WHERE ma.member_id = ?
+             ORDER BY ma.alias",
+        )
+        .bind(member_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut replacements = HashMap::<String, String>::new();
+        let mut ambiguous = HashSet::<String>::new();
+        for (alias, _account_id, proposed_row_id, account_name) in rows {
+            let normalized = normalize_alias(&alias);
+            let replacement = if let Some(name) = account_name {
+                Some(name)
+            } else if let Some(proposed_row_id) = proposed_row_id {
+                request
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.row_id == proposed_row_id && row.kind == DraftRowKind::NewAccount
+                    })
+                    .map(|row| row.name.clone())
+                    .filter(|name| !name.trim().is_empty())
+            } else {
+                None
+            };
+            if let Some(replacement) = replacement {
+                replacements.entry(normalized).or_insert(replacement);
+            } else {
+                ambiguous.insert(normalized);
+            }
+        }
+        let mut replacement_pairs = replacements.into_iter().collect::<Vec<_>>();
+        replacement_pairs.sort_by(|(left, _), (right, _)| {
+            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
+        });
+        let mut ambiguous_aliases = ambiguous.into_iter().collect::<Vec<_>>();
+        ambiguous_aliases
+            .sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+        for (alias, replacement) in replacement_pairs {
+            request.text = replace_alias_phrase(&request.text, &alias, &replacement);
+            for row in &mut request.rows {
+                if row
+                    .account_name
+                    .as_deref()
+                    .is_some_and(|name| normalize_alias(name) == alias)
+                {
+                    row.account_name = Some(replacement.clone());
+                }
+                if row
+                    .to_account_name
+                    .as_deref()
+                    .is_some_and(|name| normalize_alias(name) == alias)
+                {
+                    row.to_account_name = Some(replacement.clone());
+                }
+            }
+        }
+        for alias in ambiguous_aliases {
+            request.text = replace_alias_phrase(&request.text, &alias, "an account");
+            for row in &mut request.rows {
+                if row
+                    .account_name
+                    .as_deref()
+                    .is_some_and(|name| normalize_alias(name) == alias)
+                {
+                    row.account_name = None;
+                }
+                if row
+                    .to_account_name
+                    .as_deref()
+                    .is_some_and(|name| normalize_alias(name) == alias)
+                {
+                    row.to_account_name = None;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -907,6 +1284,16 @@ impl Store {
             )
             .await?;
             proposed_ids.insert(new_row.row_id.clone(), account.id);
+            sqlx::query(
+                "UPDATE member_aliases
+                 SET account_id = ?, proposed_row_id = NULL
+                 WHERE member_id = ? AND proposed_row_id = ?",
+            )
+            .bind(account.id)
+            .bind(member_id)
+            .bind(&new_row.row_id)
+            .execute(&mut *tx)
+            .await?;
             accounts_created.push(account.id);
         }
 
@@ -915,10 +1302,7 @@ impl Store {
             .await?;
         let mut by_name = HashMap::<String, Vec<i64>>::new();
         for (id, name) in account_rows {
-            by_name
-                .entry(name.trim().to_lowercase())
-                .or_default()
-                .push(id);
+            by_name.entry(normalize_alias(&name)).or_default().push(id);
         }
 
         let mut unresolved = Vec::new();
@@ -1156,7 +1540,7 @@ impl Store {
             };
         }
         if let Some(name) = account_name {
-            let key = name.trim().to_lowercase();
+            let key = normalize_alias(name);
             return match by_name.get(&key) {
                 Some(ids) if ids.len() == 1 => Some(ids[0]),
                 Some(_) => {
@@ -1191,21 +1575,21 @@ impl Store {
                 referenced_ids.insert(id);
             }
             if let Some(name) = &row.account_name {
-                referenced_names.insert(name.trim().to_lowercase());
+                referenced_names.insert(normalize_alias(name));
             }
             if let Some(name) = &row.to_account_name {
-                referenced_names.insert(name.trim().to_lowercase());
+                referenced_names.insert(normalize_alias(name));
             }
         }
 
-        let accounts = sqlx::query_as::<_, (i64, String, Option<i64>)>(
-            "SELECT id, name, owner_member_id FROM accounts ORDER BY id",
+        let accounts = sqlx::query_as::<_, (i64, String, Option<i64>, Option<String>, bool)>(
+            "SELECT a.id, a.name, a.owner_member_id, m.name, a.hide_from_selection
+             FROM accounts a
+             LEFT JOIN members m ON m.id = a.owner_member_id
+             ORDER BY a.id",
         )
         .fetch_all(&self.pool)
         .await?;
-        // Only send account names needed for this follow-up: accounts already
-        // referenced by the draft, or permitted accounts when a row has an
-        // unresolved name that needs matching. No unrelated names are included.
         let needs_matching_names = draft.rows.iter().any(|row| {
             row.account_name.is_some()
                 || row.to_account_name.is_some()
@@ -1213,13 +1597,23 @@ impl Store {
         });
         let account_names = accounts
             .into_iter()
-            .filter(|(id, name, owner)| {
-                referenced_ids.contains(id)
-                    || referenced_names.contains(&name.trim().to_lowercase())
-                    || (needs_matching_names && (!enforce || owner == &Some(member_id)))
+            .filter(|(id, name, owner, _, hidden)| {
+                let referenced = referenced_ids.contains(id)
+                    || referenced_names.contains(&normalize_alias(name));
+                referenced
+                    || if enforce {
+                        !hidden
+                    } else {
+                        needs_matching_names && owner == &Some(member_id)
+                    }
             })
             .take(50)
-            .map(|(id, name, _)| AssistantAccountName { id, name })
+            .map(|(id, name, owner, owner_name, _)| AssistantAccountName {
+                id,
+                name,
+                owner_name: enforce.then_some(owner_name).flatten(),
+                read_only: enforce && owner != Some(member_id),
+            })
             .collect();
 
         let categories = sqlx::query_as::<_, (i64, String, String)>(

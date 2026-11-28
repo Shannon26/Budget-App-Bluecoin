@@ -184,6 +184,27 @@ test("clean browser uses token-first profile selection and refreshes member-owne
   expect(requests.slice(requestCountBeforeReload).some((url) => url.endsWith("/api/state"))).toBe(false);
 });
 
+test("personal aliases are member-scoped and clear from Accounts", async ({ page, request }) => {
+  const accountId = await createAccount(request, 1, "Alias UI account");
+  const remembered = await request.post("/api/draft/remember-alias", {
+    headers: headers(1),
+    data: { alias: "Browser Nickname", account_id: accountId, target_role: "source" },
+  });
+  expect(remembered.ok()).toBeTruthy();
+  await page.goto("/");
+  await chooseProfile(page, "Member A");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toContainText("browser nickname");
+  await page.getByTestId("cc-clear-alias-browser nickname").click();
+  await expect(page.getByTestId("cc-alias-list")).toHaveCount(0);
+  const aliases = await (await request.get("/api/draft/aliases", { headers: headers(1) })).json();
+  expect(aliases).toEqual([]);
+  await page.getByTestId("profile-switch").click();
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-alias-list")).toHaveCount(0);
+});
+
 test("draft transfer hints, writable selection, and same-account validation match Save", async ({ page, request }) => {
   const sourceId = await createAccount(request, 1, "Draft source");
   const destinationId = await createAccount(request, 2, "Draft destination");

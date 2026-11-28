@@ -8,6 +8,7 @@ import type {
   AssignmentView,
   HouseholdAccountView,
   Member,
+  MemberAliasView,
 } from "../../shared/types";
 
 interface AccountsViewProps {
@@ -32,6 +33,7 @@ export default function AccountsView({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<HouseholdAccountView | null>(null);
   const [assignments, setAssignments] = useState<AssignmentView | null>(null);
+  const [aliases, setAliases] = useState<MemberAliasView[]>([]);
   const [ownerChoices, setOwnerChoices] = useState<Record<number, number | "">>({});
   const [confirmIds, setConfirmIds] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
@@ -58,6 +60,14 @@ export default function AccountsView({
         if (!current) return;
         setView(null);
         setError(reason instanceof Error ? reason.message : "Could not load household accounts");
+      }
+    })();
+    void (async () => {
+      try {
+        const result = await api.aliases();
+        if (current) setAliases(result);
+      } catch {
+        if (current) setAliases([]);
       }
     })();
     void (async () => {
@@ -101,6 +111,22 @@ export default function AccountsView({
     const choice = ownerChoices[row.account_id];
     return typeof choice === "number" && choice > 0;
   }).length;
+
+  async function clearAlias(alias: MemberAliasView) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteAlias(alias.alias);
+      setAliases((current) => current.filter((item) => item.alias !== alias.alias));
+      onMessage(`Removed nickname “${alias.alias}”.`);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Could not remove that nickname";
+      setError(message);
+      onMessage(message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submitAssignments(kind: "propose" | "confirm") {
     if (!assignments) return;
@@ -211,6 +237,31 @@ export default function AccountsView({
           </article>
         ))}
       </div>
+
+      {aliases.length > 0 && (
+        <section className="cc-alias-list" data-testid="cc-alias-list">
+          <h2>Personal account nicknames</h2>
+          <p className="cc-field-hint">Nicknames resolve only in your drafts and are never sent to the assistant.</p>
+          <ul>
+            {aliases.map((alias) => (
+              <li key={alias.alias}>
+                <span>
+                  <strong>{alias.alias}</strong> → {alias.account_name ?? `Draft account ${alias.proposed_row_id ?? ""}`}
+                </span>
+                <button
+                  className="text-button"
+                  data-testid={`cc-clear-alias-${alias.alias}`}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void clearAlias(alias)}
+                >
+                  Clear
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {showAssignmentReview && (
         <section className="cc-assignment-review" data-testid="cc-assignment-review">

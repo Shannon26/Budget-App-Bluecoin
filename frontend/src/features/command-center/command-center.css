@@ -666,12 +666,39 @@
   background: #f8fbfc;
 }
 
-.cc-assignment-review h2 {
+.cc-assignment-review h2,
+.cc-alias-list h2 {
   margin: 0;
   color: var(--ink);
   font-family: Georgia, "Times New Roman", serif;
   font-size: 21px;
   font-weight: 400;
+}
+
+.cc-alias-list {
+  display: grid;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px solid rgba(23, 63, 53, 0.1);
+  border-radius: 18px;
+  background: var(--paper);
+}
+
+.cc-alias-list ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cc-alias-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
 
 .cc-assignment-list {

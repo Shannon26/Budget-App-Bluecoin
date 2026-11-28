@@ -124,7 +124,8 @@
   .cc-followup,
   .cc-transfer-section,
   .cc-account-owner-bar,
-  .cc-assignment-review {
+  .cc-assignment-review,
+  .cc-alias-list {
     padding: 16px;
     border-radius: 18px;
   }
