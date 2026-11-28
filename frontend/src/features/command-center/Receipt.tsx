@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
+import { useMemberContext } from "../../shared/MemberContext";
 import type { Account, SaveReceipt, TransferRequestRecord } from "../../shared/types";
 import { receiptCounts } from "./draft";
 
@@ -20,21 +21,26 @@ export default function Receipt({
   onOpenTransfers,
 }: ReceiptProps) {
   const [pending, setPending] = useState<TransferRequestRecord[]>([]);
+  const [loadingPending, setLoadingPending] = useState(receipt.pending_request_ids.length > 0);
+  const { currentMember } = useMemberContext();
   const counts = receiptCounts(receipt);
 
   useEffect(() => {
     let current = true;
     if (receipt.pending_request_ids.length === 0) {
       setPending([]);
+      setLoadingPending(false);
       return () => {
         current = false;
       };
     }
+    setLoadingPending(true);
     void (async () => {
       try {
         const result = await api.transferRequests();
         const all = [...result.incoming, ...result.outgoing];
         if (current) {
+          setLoadingPending(false);
           setPending(
             receipt.pending_request_ids
               .map((id) => all.find((request) => request.id === id))
@@ -42,6 +48,7 @@ export default function Receipt({
           );
         }
       } catch {
+        if (current) setLoadingPending(false);
         // Pending ids still appear below even when their details cannot load.
       }
     })();
@@ -71,6 +78,9 @@ export default function Receipt({
         <p className="cc-field-hint">
           Batch {receipt.batch_id} · revision {receipt.revision} · {receipt.created_at.slice(0, 16)}
         </p>
+        <p className="cc-field-hint" data-testid="cc-receipt-saver">
+          Saved by {currentMember?.name ?? `Member ${receipt.member_id}`}
+        </p>
         {accountNames.length > 0 && <p>New accounts: {accountNames.join(", ")}</p>}
       </div>
 
@@ -78,6 +88,8 @@ export default function Receipt({
         <h2>Waiting for approval</h2>
         {counts.pending === 0 ? (
           <p>No transfers were submitted for approval in this batch.</p>
+        ) : loadingPending ? (
+          <p role="status">Loading pending transfers…</p>
         ) : (
           <ul className="cc-pending-list">
             {receipt.pending_request_ids.map((id) => {

@@ -73,10 +73,17 @@ const emptyState: BudgetState = {
 
 type Tab = CommandScreen | "overview" | "ledger" | "categories" | "labels" | "budgets" | "reports" | "items" | "label-report" | "balance" | "cards" | "cash-flow";
 
+function batchIdFromUrl(): string | null {
+  const value = new URLSearchParams(window.location.search).get("batch_id");
+  return value?.trim() ? value : null;
+}
+
 export default function App() {
+  const [initialBatchId] = useState(batchIdFromUrl);
   const [data, setData] = useState<BudgetState>(emptyState);
-  const [activeTab, setActiveTab] = useState<Tab>("command-center");
+  const [activeTab, setActiveTab] = useState<Tab>(initialBatchId ? "ledger" : "command-center");
   const [historyAccountId, setHistoryAccountId] = useState<number | null>(null);
+  const [ledgerBatchId, setLedgerBatchId] = useState<string | null>(initialBatchId);
   const [budgetMonth, setBudgetMonth] = useState(() => localDateValue().slice(0, 7));
   const [invalidDateCorrection, setInvalidDateCorrection] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -90,6 +97,13 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (activeTab === "ledger" && ledgerBatchId) url.searchParams.set("batch_id", ledgerBatchId);
+    else url.searchParams.delete("batch_id");
+    window.history.replaceState(null, "", url);
+  }, [activeTab, ledgerBatchId]);
 
   const onMessage = useCallback((message: string, isError = false) => {
     if (isError) {
@@ -210,14 +224,14 @@ export default function App() {
       setCurrentMember(null);
       setPendingIncomingRequests(0);
       setData(emptyState);
-      setActiveTab("command-center");
+      setActiveTab(ledgerBatchId ? "ledger" : "command-center");
       setHistoryAccountId(null);
       setInvalidDateCorrection(false);
       setError(null);
       setNotice(null);
       await loadState(generation);
     },
-    [loadState],
+    [ledgerBatchId, loadState],
   );
 
   const openProfileSwitch = useCallback(() => {
@@ -313,6 +327,8 @@ export default function App() {
           type="button"
           onClick={() => {
             setInvalidDateCorrection(false);
+            setHistoryAccountId(null);
+            setLedgerBatchId(null);
             setActiveTab("ledger");
           }}
         >
@@ -429,9 +445,14 @@ export default function App() {
             data={data}
             refresh={refresh}
             onMessage={onMessage}
-            onOpenLedger={() => setActiveTab("ledger")}
+            onOpenLedger={(_entryId, batchId) => {
+              setHistoryAccountId(null);
+              setLedgerBatchId(batchId ?? null);
+              setActiveTab("ledger");
+            }}
             onOpenAccountHistory={(accountId) => {
               setHistoryAccountId(accountId);
+              setLedgerBatchId(null);
               setActiveTab("ledger");
             }}
             onOpenOverview={() => setActiveTab("overview")}
@@ -461,6 +482,7 @@ export default function App() {
               refresh={refresh}
               onMessage={onMessage}
               historyAccountId={historyAccountId}
+              batchId={ledgerBatchId}
               invalidDateCorrection={invalidDateCorrection}
               budgetMonth={budgetMonth}
               onExitInvalidDateCorrection={() => {
@@ -468,6 +490,7 @@ export default function App() {
                 setActiveTab("budgets");
               }}
               onClearHistory={() => setHistoryAccountId(null)}
+              onClearBatch={() => setLedgerBatchId(null)}
             />
           </section>
         )}

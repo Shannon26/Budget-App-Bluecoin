@@ -227,7 +227,18 @@ test("draft transfer hints, writable selection, and same-account validation matc
   ).toHaveCount(1);
   expect(await page.getByTestId("cc-assign-account").locator("option").allTextContents()).not.toContain("Draft destination");
   await expect(page.getByTestId("cc-save")).toBeEnabled();
+  let releaseRequests!: () => void;
+  const requestGate = new Promise<void>((resolve) => {
+    releaseRequests = resolve;
+  });
+  await page.route("**/api/transfer-requests", async (route) => {
+    await requestGate;
+    await route.continue();
+  });
   await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saver")).toHaveText("Saved by Member A");
+  await expect(page.getByTestId("cc-receipt-pending")).toContainText("Loading pending transfers");
+  releaseRequests();
   await expect(page.getByTestId("cc-receipt-pending")).toContainText("Request #");
   const state = await (await request.get("/api/state", { headers: headers(1) })).json();
   expect(state.accounts.find((account: { id: number }) => account.id === sourceId).balance_minor).toBe(100000);

@@ -24,7 +24,7 @@ interface CommandCenterProps {
   data: BudgetState;
   refresh: () => Promise<void>;
   onMessage: (message: string, error?: boolean) => void;
-  onOpenLedger: (entryId?: number) => void;
+  onOpenLedger: (entryId?: number, batchId?: string) => void;
   onOpenAccountHistory: (accountId: number) => void;
   onOpenOverview: () => void;
 }
@@ -316,7 +316,17 @@ export default function CommandCenter({
       <Receipt
         receipt={receipt}
         accounts={data.accounts}
-        onViewLedger={() => onOpenLedger(receipt.entry_ids[0])}
+        onViewLedger={() => {
+          if (
+            receipt.entry_ids.length === 0 &&
+            receipt.transfer_ids.length === 0 &&
+            receipt.accounts_created.length > 0
+          ) {
+            onOpenAccountHistory(receipt.accounts_created[0]);
+          } else {
+            onOpenLedger(undefined, receipt.batch_id);
+          }
+        }}
         onNewDraft={startNewDraft}
         onOpenTransfers={() => onScreen("transfer-review")}
       />

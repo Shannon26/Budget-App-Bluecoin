@@ -25,10 +25,12 @@ interface LedgerProps {
   refresh: () => Promise<void>;
   onMessage: (message: string, error?: boolean) => void;
   historyAccountId: number | null;
+  batchId: string | null;
   invalidDateCorrection: boolean;
   budgetMonth: string;
   onExitInvalidDateCorrection: () => void;
   onClearHistory: () => void;
+  onClearBatch: () => void;
 }
 
 interface DraftFilter {
@@ -45,6 +47,7 @@ interface DraftFilter {
 
 interface LedgerViewIdentity {
   historyAccountId: number | null;
+  batchId: string | null;
   invalidDateCorrection: boolean;
   filterKey: string;
   dataEntries: LedgerEntry[];
@@ -106,10 +109,12 @@ export default function Ledger({
   refresh,
   onMessage,
   historyAccountId,
+  batchId,
   invalidDateCorrection,
   budgetMonth,
   onExitInvalidDateCorrection,
   onClearHistory,
+  onClearBatch,
 }: LedgerProps) {
   const [draft, setDraft] = useState<DraftFilter>(emptyDraft);
   const [applied, setApplied] = useState<FilterDefinition>({});
@@ -140,11 +145,12 @@ export default function Ledger({
   const viewIdentity = useMemo<LedgerViewIdentity>(
     () => ({
       historyAccountId,
+      batchId,
       invalidDateCorrection,
       filterKey: appliedFilterKey(applied),
       dataEntries: data.entries,
     }),
-    [applied, data.entries, historyAccountId, invalidDateCorrection],
+    [applied, batchId, data.entries, historyAccountId, invalidDateCorrection],
   );
   const activeViewIdentityRef = useRef<LedgerViewIdentity | null>(viewIdentity);
 
@@ -180,12 +186,13 @@ export default function Ledger({
     if (
       editingFilter &&
       (historyAccountId !== null ||
+        batchId !== null ||
         invalidDateCorrection ||
         !data.saved_filters.some((filter) => filter.id === editingFilter.id))
     ) {
       setEditingFilter(null);
     }
-  }, [data.saved_filters, editingFilter, historyAccountId, invalidDateCorrection]);
+  }, [batchId, data.saved_filters, editingFilter, historyAccountId, invalidDateCorrection]);
 
   const loadPage = useCallback(
     async (offset = 0, append = false) => {
@@ -202,7 +209,7 @@ export default function Ledger({
           ? await api.invalidDateExpenses(offset)
           : historyAccountId
             ? await api.accountHistory(historyAccountId, offset)
-            : await api.ledger(applied, offset);
+            : await api.ledger(batchId ? { ...applied, batch_id: batchId } : applied, offset);
         if (!isCurrentRequest(request, requestViewIdentity)) return;
         setEntries((current) => {
           if (!isCurrentRequest(request, requestViewIdentity)) return current;
@@ -231,7 +238,7 @@ export default function Ledger({
         }
       }
     },
-    [applied, historyAccountId, invalidDateCorrection, isCurrentRequest, onMessage, viewIdentity],
+    [applied, batchId, historyAccountId, invalidDateCorrection, isCurrentRequest, onMessage, viewIdentity],
   );
 
   useEffect(() => {
@@ -312,7 +319,7 @@ export default function Ledger({
   async function downloadCsv() {
     setExporting(true);
     try {
-      const blob = await api.downloadLedgerCsv(applied);
+      const blob = await api.downloadLedgerCsv(batchId ? { ...applied, batch_id: batchId } : applied);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -444,11 +451,19 @@ export default function Ledger({
       <div className="panel-heading ledger-heading">
         <div>
           <p className="section-kicker">
-            {invalidDateCorrection ? "Date correction" : historyAccount ? "Account history" : "All activity"}
+            {invalidDateCorrection ? "Date correction" : historyAccount ? "Account history" : batchId ? "Saved batch" : "All activity"}
           </p>
           <h2>{invalidDateCorrection ? "Invalid-date expenses" : historyAccount ? historyAccount.name : "Ledger"}</h2>
         </div>
         <div className="ledger-heading-actions">
+          {batchId && (
+            <div className="ledger-batch-banner" data-testid="ledger-batch-banner">
+              <span>Showing batch {batchId}</span>
+              <button className="text-button" data-testid="clear-ledger-batch" type="button" onClick={onClearBatch}>
+                Back to full ledger
+              </button>
+            </div>
+          )}
           {invalidDateCorrection && (
             <button
               className="secondary-button"
@@ -478,7 +493,7 @@ export default function Ledger({
         </div>
       </div>
 
-      {!historyAccount && !invalidDateCorrection && (
+      {!historyAccount && !batchId && !invalidDateCorrection && (
         <div className="filter-panel">
           <div className="filter-grid">
             <label className="filter-search">

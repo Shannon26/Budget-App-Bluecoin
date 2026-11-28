@@ -147,14 +147,25 @@ test("prompt batch resolves accounts, saves, and appears in the ledger", async (
   await expect(page.getByTestId("cc-receipt")).toBeVisible();
   await expect(page.getByTestId("cc-receipt-saved")).toContainText("2 entries");
   await expect(page.getByTestId("cc-receipt-pending")).toContainText("No transfers");
+  const batchId = (await page.getByTestId("cc-receipt").innerText()).match(/Batch (\d+:\d+)/)?.[1];
+  expect(batchId).toBeTruthy();
 
-  await page.getByTestId("nav-ledger").click();
+  await page.getByRole("button", { name: "View in Ledger", exact: true }).click();
+  await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
   await expect(
     page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Lunch" }),
   ).toHaveCount(1);
   await expect(
     page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Coffee" }),
   ).toHaveCount(1);
+  await page.reload();
+  await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
+  await expect(
+    page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Lunch" }),
+  ).toHaveCount(1);
+  await page.getByTestId("clear-ledger-batch").click();
+  await expect(page.getByTestId("ledger-batch-banner")).toHaveCount(0);
+  await expect(page.getByTestId("ledger-search")).toBeVisible();
 });
 
 test("manual rows save a new account and an expense against it", async ({ page }) => {
@@ -335,6 +346,21 @@ test("new-account editor exposes all types, card metadata, and backend-matching 
     cutoff_day: 18,
     due_day: 2,
   });
+});
+
+test("account-only receipts open the created account history", async ({ page }) => {
+  const accountName = `Account-only receipt ${Date.now()}`;
+  await page.goto("/");
+  await page.getByTestId("cc-add-accounts").click();
+  await page.getByTestId("cc-row-edit").click();
+  await page.getByTestId("cc-edit-name").fill(accountName);
+  await page.getByTestId("cc-edit-opening-balance").fill("1000");
+  await page.getByTestId("cc-edit-save").click();
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 account");
+  await page.getByRole("button", { name: "View in Ledger", exact: true }).click();
+  await expect(page.locator(".ledger-heading h2")).toHaveText(accountName);
+  await expect(page.getByTestId("ledger-batch-banner")).toHaveCount(0);
 });
 
 test("accounts is main navigation and single-member mode hides household clutter", async ({ page, request }) => {
