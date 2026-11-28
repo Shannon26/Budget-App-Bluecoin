@@ -15,11 +15,19 @@ pub(crate) async fn ledger(
     Query(page): Query<LedgerPageQuery>,
 ) -> AppResult<Json<LedgerPage>> {
     ensure_household_member(&state, member).await?;
+    let scope = page.scope;
     let limit = page.limit;
     let offset = page.offset;
     let mut result = state
         .store
-        .ledger(page.into_filter(), limit, offset)
+        .ledger_scoped(
+            page.into_filter(),
+            limit,
+            offset,
+            Some(member.0),
+            state.identity.household_enabled,
+            scope,
+        )
         .await?;
     state
         .store
@@ -59,7 +67,16 @@ pub(crate) async fn export_ledger(
     Query(page): Query<LedgerPageQuery>,
 ) -> AppResult<Response> {
     ensure_household_member(&state, member).await?;
-    let entries = state.store.ledger_entries(page.into_filter()).await?;
+    let scope = page.scope;
+    let entries = state
+        .store
+        .ledger_entries_scoped(
+            page.into_filter(),
+            Some(member.0),
+            state.identity.household_enabled,
+            scope,
+        )
+        .await?;
     let body = csv::ledger_csv(&entries);
     Ok((
         [

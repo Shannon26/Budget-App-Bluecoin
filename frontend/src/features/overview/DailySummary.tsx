@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
 import { formatMinor } from "../../shared/money";
-import type { BudgetState, DailySummaryReport } from "../../shared/types";
+import type { AccountScope, BudgetState, DailySummaryReport } from "../../shared/types";
 
 const MAX_ANCHOR = "9999-12-31";
 
@@ -74,7 +74,7 @@ function DailyChart({ report }: { report: DailySummaryReport }) {
   );
 }
 
-export default function DailySummary({ appState }: { appState: BudgetState }) {
+export default function DailySummary({ appState, scope }: { appState: BudgetState; scope: AccountScope }) {
   const [anchorDate, setAnchorDate] = useState(() => localDateValue());
   const [result, setResult] = useState<DailySummaryReport | null>(null);
   const [state, setState] = useState<LoadState>({ anchor: anchorDate, status: "loading" });
@@ -86,7 +86,7 @@ export default function DailySummary({ appState }: { appState: BudgetState }) {
     const requestAnchor = anchorDate;
     setState({ anchor: requestAnchor, status: "loading" });
     try {
-      const next = await api.dailySummary(requestAnchor);
+      const next = await api.dailySummary(requestAnchor, scope);
       if (
         !mounted.current ||
         request !== requestSequence.current ||
@@ -104,7 +104,7 @@ export default function DailySummary({ appState }: { appState: BudgetState }) {
         message: reason instanceof Error ? reason.message : "Could not load Daily Summary",
       });
     }
-  }, [anchorDate]);
+  }, [anchorDate, scope]);
 
   useEffect(() => {
     mounted.current = true;

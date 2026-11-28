@@ -38,6 +38,7 @@ export default function EntryEditor({
   const [labelIds, setLabelIds] = useState<number[]>(entry.labels.map((label) => label.id));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const writableAccounts = data.accounts.filter((account) => account.can_write);
   const sameTransferAccount = isTransfer && accountId === counterpartId;
   const canSwapTransferAccounts =
     isTransfer && !saving && Boolean(accountId && counterpartId && !sameTransferAccount);
@@ -172,7 +173,7 @@ export default function EntryEditor({
                 onChange={(event) => setAccountId(event.target.value)}
                 required
               >
-                {data.accounts.map((account) => (
+                {writableAccounts.map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.name}
                     {account.hide_from_selection || account.hide_from_reports
@@ -202,7 +203,7 @@ export default function EntryEditor({
                   onChange={(event) => setCounterpartId(event.target.value)}
                   required
                 >
-                  {data.accounts.map((account) => (
+                  {writableAccounts.map((account) => (
                     <option key={account.id} value={account.id}>
                       {account.name}
                       {account.hide_from_selection || account.hide_from_reports

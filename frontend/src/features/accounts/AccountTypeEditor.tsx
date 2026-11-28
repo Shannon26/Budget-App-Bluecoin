@@ -57,6 +57,7 @@ export default function AccountTypeEditor({
   const [openedDraft, setOpenedDraft] = useState<AccountDraft | null>(null);
 
   function openEditor() {
+    if (!account.can_write) return;
     const draft: AccountDraft = {
       name: account.name,
       accountType: account.account_type || "unclassified",
@@ -148,7 +149,7 @@ export default function AccountTypeEditor({
         data-testid={`account-type-edit-${account.id}`}
         type="button"
         onClick={openEditor}
-        disabled={definitions.length === 0}
+        disabled={definitions.length === 0 || !account.can_write}
       >
         Edit account
       </button>

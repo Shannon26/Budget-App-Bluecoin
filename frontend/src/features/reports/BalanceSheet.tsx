@@ -3,6 +3,7 @@ import { api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
 import { formatMinor } from "../../shared/money";
 import type { BalanceSheetGroup, BalanceSheetReport } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "./ScopeToggle";
 
 const MONTH_NAMES = [
   "January",
@@ -187,6 +188,7 @@ function GroupTable({ group, report }: { group: BalanceSheetGroup; report: Balan
 
 export default function BalanceSheet() {
   const [month, setMonth] = useState(() => localDateValue().slice(0, 7));
+  const [scope, setScope] = useAccountScope();
   const [result, setResult] = useState<BalanceSheetReport | null>(null);
   const [state, setState] = useState<LoadState>({ month, status: "loading" });
   const requestSequence = useRef(0);
@@ -197,7 +199,7 @@ export default function BalanceSheet() {
     const requestMonth = month;
     setState({ month: requestMonth, status: "loading" });
     try {
-      const next = await api.balanceSheet(requestMonth);
+      const next = await api.balanceSheet(requestMonth, scope);
       if (!mounted.current || request !== requestSequence.current || next.month !== requestMonth) {
         return;
       }
@@ -211,7 +213,7 @@ export default function BalanceSheet() {
         message: reason instanceof Error ? reason.message : "Could not load Balance Sheet",
       });
     }
-  }, [month]);
+  }, [month, scope]);
 
   useEffect(() => {
     mounted.current = true;
@@ -260,6 +262,8 @@ export default function BalanceSheet() {
           />
         </label>
       </div>
+
+      <ScopeToggle value={scope} onChange={setScope} />
 
       <p className="field-hint report-range-hint">
         Supported comparison months: {MIN_MONTH} through {MAX_MONTH}.

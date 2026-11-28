@@ -11,6 +11,9 @@ export default function TransferForm({
   forms: OverviewForms;
 }) {
   const selectableAccounts = data.accounts.filter(isAccountSelectable);
+  const writableAccounts = data.accounts.filter(
+    (account) => account.can_write && isAccountSelectable(account),
+  );
 
   return (
     <section className="panel form-panel transfer-panel">
@@ -39,12 +42,12 @@ export default function TransferForm({
               value={forms.transferFrom}
               onChange={(event) => forms.setTransferFrom(event.target.value)}
               required
-              disabled={selectableAccounts.length === 0}
+              disabled={writableAccounts.length === 0}
             >
               <option value="">
-                {selectableAccounts.length === 0 ? "No selectable accounts" : "Choose an account"}
+                {writableAccounts.length === 0 ? "No writable accounts" : "Choose an account"}
               </option>
-              {selectableAccounts.map((account) => (
+              {writableAccounts.map((account) => (
                 <option key={account.id} value={account.id}>
                   {account.name}
                 </option>
@@ -130,7 +133,7 @@ export default function TransferForm({
         <button
           className="primary-button transfer-button"
           data-testid="submit-transfer"
-          disabled={forms.submitting || selectableAccounts.length < 2}
+          disabled={forms.submitting || writableAccounts.length === 0 || selectableAccounts.length < 2}
         >
           {forms.submitting ? "Moving…" : "Complete transfer"}
         </button>

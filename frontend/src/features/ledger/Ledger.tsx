@@ -10,6 +10,8 @@ import {
 import { api } from "../../shared/api";
 import { formatMinor, parseMinorUnits } from "../../shared/money";
 import Modal from "../../shared/Modal";
+import { useMemberContext } from "../../shared/MemberContext";
+import ScopeToggle, { useAccountScope } from "../reports/ScopeToggle";
 import type {
   BudgetState,
   DailyTotal,
@@ -48,6 +50,7 @@ interface DraftFilter {
 interface LedgerViewIdentity {
   historyAccountId: number | null;
   batchId: string | null;
+  scope: "household" | "mine";
   invalidDateCorrection: boolean;
   filterKey: string;
   dataEntries: LedgerEntry[];
@@ -116,6 +119,8 @@ export default function Ledger({
   onClearHistory,
   onClearBatch,
 }: LedgerProps) {
+  const { currentMember } = useMemberContext();
+  const [scope, setScope] = useAccountScope();
   const [draft, setDraft] = useState<DraftFilter>(emptyDraft);
   const [applied, setApplied] = useState<FilterDefinition>({});
   const [entries, setEntries] = useState<LedgerEntry[]>(data.entries);
@@ -146,11 +151,12 @@ export default function Ledger({
     () => ({
       historyAccountId,
       batchId,
+      scope,
       invalidDateCorrection,
       filterKey: appliedFilterKey(applied),
       dataEntries: data.entries,
     }),
-    [applied, batchId, data.entries, historyAccountId, invalidDateCorrection],
+    [applied, batchId, data.entries, historyAccountId, invalidDateCorrection, scope],
   );
   const activeViewIdentityRef = useRef<LedgerViewIdentity | null>(viewIdentity);
 
@@ -209,7 +215,11 @@ export default function Ledger({
           ? await api.invalidDateExpenses(offset)
           : historyAccountId
             ? await api.accountHistory(historyAccountId, offset)
-            : await api.ledger(batchId ? { ...applied, batch_id: batchId } : applied, offset);
+            : await api.ledger(
+                batchId ? { ...applied, batch_id: batchId } : applied,
+                offset,
+                scope,
+              );
         if (!isCurrentRequest(request, requestViewIdentity)) return;
         setEntries((current) => {
           if (!isCurrentRequest(request, requestViewIdentity)) return current;
@@ -238,7 +248,7 @@ export default function Ledger({
         }
       }
     },
-    [applied, batchId, historyAccountId, invalidDateCorrection, isCurrentRequest, onMessage, viewIdentity],
+    [applied, batchId, historyAccountId, invalidDateCorrection, isCurrentRequest, onMessage, scope, viewIdentity],
   );
 
   useEffect(() => {
@@ -319,7 +329,10 @@ export default function Ledger({
   async function downloadCsv() {
     setExporting(true);
     try {
-      const blob = await api.downloadLedgerCsv(batchId ? { ...applied, batch_id: batchId } : applied);
+      const blob = await api.downloadLedgerCsv(
+      batchId ? { ...applied, batch_id: batchId } : applied,
+      scope,
+    );
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -445,6 +458,28 @@ export default function Ledger({
   }
 
   const historyAccount = data.accounts.find((account) => account.id === historyAccountId);
+  const accountOwnerLabel = (accountId: number | null): string => {
+    if (accountId === null) return "Unassigned";
+    const account = data.accounts.find((candidate) => candidate.id === accountId);
+    if (!account || account.owner_member_id === null) return "Unassigned";
+    return `Member ${account.owner_member_id}${account.owner_member_id === currentMember?.id ? " · Mine" : ""}`;
+  };
+
+  async function reverseSelected() {
+    if (!selected?.can_reverse || selected.transfer_id === null) return;
+    setBusy(true);
+    try {
+      await api.reverseTransfer(selected.transfer_id);
+      await refresh();
+      await loadPage();
+      setSelected(null);
+      onMessage("Reversal submitted as a new request.");
+    } catch (reason) {
+      onMessage(reason instanceof Error ? reason.message : "Could not submit reversal", true);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <section className="ledger-section">
@@ -492,6 +527,10 @@ export default function Ledger({
           )}
         </div>
       </div>
+
+      {!historyAccount && !batchId && !invalidDateCorrection && (
+        <ScopeToggle value={scope} onChange={setScope} />
+      )}
 
       {!historyAccount && !batchId && !invalidDateCorrection && (
         <div className="filter-panel">
@@ -791,6 +830,11 @@ export default function Ledger({
                           {details.account} · {details.category}
                         </span>
                         <LabelChips labels={entry.labels} />
+                        <span className="owner-badge" data-testid={`ledger-owner-${entry.kind}-${entry.id}`}>
+                          {entry.kind === "transfer"
+                            ? `${accountOwnerLabel(entry.account_id)} → ${accountOwnerLabel(entry.counterpart_account_id)}`
+                            : accountOwnerLabel(entry.account_id)}
+                        </span>
                       </span>
                       {entry.reconciled && <span className="reconciled-badge">✓ Reconciled</span>}
                       <strong className={`entry-amount ${details.tone}`}>
@@ -856,6 +900,12 @@ export default function Ledger({
               <div><dt>Status</dt><dd>{selected.reconciled ? "Reconciled" : "Unreconciled"}</dd></div>
               {selected.note && <div><dt>Note</dt><dd>{selected.note}</dd></div>}
             </dl>
+            {(selected.saved_by_member_name || selected.source_batch_id) && (
+              <p className="field-hint" data-testid="ledger-attribution">
+                {selected.saved_by_member_name ? `Saved by ${selected.saved_by_member_name}` : "Saved by unknown member"}
+                {selected.source_batch_id ? ` (Batch ${selected.source_batch_id})` : ""}
+              </p>
+            )}
             {selected.labels.length > 0 && (
               <div className="detail-labels">
                 <strong>Labels</strong>
@@ -863,18 +913,27 @@ export default function Ledger({
               </div>
             )}
             <div className="detail-actions">
-              <button className="primary-button" type="button" disabled={busy} onClick={() => setEditing(selected)}>
-                Edit
-              </button>
-              <button className="secondary-button" type="button" disabled={busy} onClick={() => void duplicate(selected)}>
-                Duplicate
-              </button>
-              <button className="secondary-button" type="button" disabled={busy} onClick={() => void toggleReconciled(selected)}>
-                {selected.reconciled ? "Mark unreconciled" : "Mark reconciled"}
-              </button>
-              <button className="danger-button" type="button" disabled={busy} onClick={() => setDeleteTarget(selected)}>
-                Delete
-              </button>
+              {selected.can_write && !selected.is_cross_member && (
+                <>
+                  <button className="primary-button" type="button" disabled={busy} onClick={() => setEditing(selected)}>
+                    Edit
+                  </button>
+                  <button className="secondary-button" type="button" disabled={busy} onClick={() => void duplicate(selected)}>
+                    Duplicate
+                  </button>
+                  <button className="secondary-button" type="button" disabled={busy} onClick={() => void toggleReconciled(selected)}>
+                    {selected.reconciled ? "Mark unreconciled" : "Mark reconciled"}
+                  </button>
+                  <button className="danger-button" type="button" disabled={busy} onClick={() => setDeleteTarget(selected)}>
+                    Delete
+                  </button>
+                </>
+              )}
+              {selected.can_reverse && (
+                <button className="secondary-button" data-testid="ledger-reverse" type="button" disabled={busy} onClick={() => void reverseSelected()}>
+                  Reverse transfer
+                </button>
+              )}
             </div>
         </Modal>
       )}

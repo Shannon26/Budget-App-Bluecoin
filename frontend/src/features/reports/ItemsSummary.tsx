@@ -3,6 +3,7 @@ import { api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
 import { formatMinor } from "../../shared/money";
 import type { ItemsSummaryReport, ReportItem } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "./ScopeToggle";
 
 const MONTH_NAMES = [
   "January",
@@ -161,6 +162,7 @@ function ItemTable({
 
 export default function ItemsSummary() {
   const [month, setMonth] = useState(() => localDateValue().slice(0, 7));
+  const [scope, setScope] = useAccountScope();
   const [result, setResult] = useState<ItemsSummaryReport | null>(null);
   const [state, setState] = useState<LoadState>({ month, status: "loading" });
   const requestSequence = useRef(0);
@@ -171,7 +173,7 @@ export default function ItemsSummary() {
     const requestMonth = month;
     setState({ month: requestMonth, status: "loading" });
     try {
-      const next = await api.itemsSummary(requestMonth);
+      const next = await api.itemsSummary(requestMonth, scope);
       if (!mounted.current || request !== requestSequence.current || next.month !== requestMonth) {
         return;
       }
@@ -185,7 +187,7 @@ export default function ItemsSummary() {
         message: reason instanceof Error ? reason.message : "Could not load Items Summary",
       });
     }
-  }, [month]);
+  }, [month, scope]);
 
   useEffect(() => {
     mounted.current = true;
@@ -233,6 +235,8 @@ export default function ItemsSummary() {
           />
         </label>
       </div>
+
+      <ScopeToggle value={scope} onChange={setScope} />
 
       <p className="field-hint report-range-hint">
         Supported report months: {MIN_MONTH} through {MAX_MONTH}.

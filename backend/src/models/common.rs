@@ -16,6 +16,14 @@ impl TransactionKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountScope {
+    #[default]
+    Household,
+    Mine,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReconciliationRequest {
     pub reconciled: bool,

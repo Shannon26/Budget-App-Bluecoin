@@ -3,7 +3,7 @@ use crate::date::date_only;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlx::{QueryBuilder, Sqlite};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Store {
     fn apply_search_filter(
@@ -53,6 +53,41 @@ impl Store {
                         .map_or(true, |to| date.as_str() <= to.as_str())
             })
         });
+    }
+
+    fn apply_scope_expression(
+        builder: &mut QueryBuilder<Sqlite>,
+        column: &str,
+        member_id: i64,
+        enforce: bool,
+    ) {
+        if enforce {
+            builder.push(column);
+            builder.push(" = ");
+            builder.push_bind(member_id);
+        } else {
+            builder.push("(");
+            builder.push(column);
+            builder.push(" IS NULL OR ");
+            builder.push(column);
+            builder.push(" = ");
+            builder.push_bind(member_id);
+            builder.push(")");
+        }
+    }
+
+    fn apply_account_scope(
+        builder: &mut QueryBuilder<Sqlite>,
+        column: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) {
+        if scope != AccountScope::Mine {
+            return;
+        }
+        builder.push(" AND ");
+        Self::apply_scope_expression(builder, column, member_id, enforce);
     }
 
     fn apply_entry_filters(builder: &mut QueryBuilder<Sqlite>, filter: &FilterDefinition) {
@@ -212,6 +247,30 @@ impl Store {
             .await?
             .into_iter()
             .collect::<HashMap<_, _>>();
+        let transfer_endpoints = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT id, from_account_id, to_account_id FROM transfers",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|(id, from, to)| (id, (from, to)))
+        .collect::<HashMap<_, _>>();
+        let reversed_transfer_ids = sqlx::query_scalar::<_, i64>(
+            "SELECT original_transfer_id FROM transfer_requests
+             WHERE status = 'approved' AND original_transfer_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let reversal_transfer_ids = sqlx::query_scalar::<_, i64>(
+            "SELECT posted_transfer_id FROM transfer_requests
+             WHERE original_transfer_id IS NOT NULL AND posted_transfer_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect::<HashSet<_>>();
         for entry in entries {
             let is_transfer = entry.kind == "transfer"
                 || entry.kind == "transfer_in"
@@ -231,6 +290,22 @@ impl Store {
             } else {
                 source_owner == Some(member_id)
             };
+            entry.can_reverse = false;
+            entry.already_reversed = false;
+            if let Some(transfer_id) = entry.transfer_id {
+                if let Some((from_account_id, to_account_id)) = transfer_endpoints.get(&transfer_id)
+                {
+                    let from_owner = owners.get(from_account_id).copied().flatten();
+                    let to_owner = owners.get(to_account_id).copied().flatten();
+                    entry.is_cross_member =
+                        from_owner.is_some() && to_owner.is_some() && from_owner != to_owner;
+                    entry.already_reversed = reversed_transfer_ids.contains(&transfer_id);
+                    entry.can_reverse = entry.is_cross_member
+                        && to_owner == Some(member_id)
+                        && !entry.already_reversed
+                        && !reversal_transfer_ids.contains(&transfer_id);
+                }
+            }
             let attribution = entry
                 .transfer_id
                 .and_then(|id| transfer_attribution.get(&id))
@@ -245,8 +320,15 @@ impl Store {
         Ok(())
     }
 
-    pub async fn ledger_entries(&self, filter: FilterDefinition) -> AppResult<Vec<LedgerEntry>> {
+    pub async fn ledger_entries_scoped(
+        &self,
+        filter: FilterDefinition,
+        member_id: Option<i64>,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<Vec<LedgerEntry>> {
         Self::validate_filter(&filter)?;
+        let member_id = member_id.unwrap_or(0);
         let mut entries_query = QueryBuilder::<Sqlite>::new(
             "SELECT e.id, e.kind, e.name, e.note, e.account_id, a.name AS account_name,
                     NULL AS counterpart_account_id, NULL AS counterpart_account_name,
@@ -257,6 +339,13 @@ impl Store {
              LEFT JOIN categories c ON c.id = e.category_id
              LEFT JOIN categories p ON p.id = c.parent_id
              WHERE e.kind IN ('income', 'expense')",
+        );
+        Self::apply_account_scope(
+            &mut entries_query,
+            "a.owner_member_id",
+            member_id,
+            enforce,
+            scope,
         );
         Self::apply_entry_filters(&mut entries_query, &filter);
         entries_query.push(" ORDER BY e.occurred_at DESC, e.id DESC");
@@ -277,6 +366,23 @@ impl Store {
              JOIN entries oe ON oe.transfer_id = t.id AND oe.kind = 'transfer_out'
              WHERE 1 = 1",
         );
+        if scope == AccountScope::Mine {
+            transfers_query.push(" AND (");
+            Self::apply_scope_expression(
+                &mut transfers_query,
+                "fa.owner_member_id",
+                member_id,
+                enforce,
+            );
+            transfers_query.push(" OR ");
+            Self::apply_scope_expression(
+                &mut transfers_query,
+                "ta.owner_member_id",
+                member_id,
+                enforce,
+            );
+            transfers_query.push(")");
+        }
         Self::apply_transfer_filters(&mut transfers_query, &filter);
         transfers_query.push(" ORDER BY t.occurred_at DESC, t.id DESC");
         let transfers = transfers_query
@@ -290,15 +396,19 @@ impl Store {
         Ok(entries)
     }
 
-    pub async fn ledger(
+    pub async fn ledger_scoped(
         &self,
         filter: FilterDefinition,
         limit: Option<usize>,
         offset: Option<usize>,
+        member_id: Option<i64>,
+        enforce: bool,
+        scope: AccountScope,
     ) -> AppResult<LedgerPage> {
         let normalize_dates = Self::has_date_filter(&filter);
         Self::build_page(
-            self.ledger_entries(filter).await?,
+            self.ledger_entries_scoped(filter, member_id, enforce, scope)
+                .await?,
             limit,
             offset,
             normalize_dates,

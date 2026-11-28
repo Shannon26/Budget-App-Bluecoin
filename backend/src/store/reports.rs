@@ -20,6 +20,7 @@ pub(super) struct ReportEntry {
 #[derive(Debug)]
 pub(super) struct ReportSnapshot {
     pub(super) hidden_report_accounts: HashSet<i64>,
+    pub(super) scoped_account_ids: HashSet<i64>,
     pub(super) categories: Vec<Category>,
     pub(super) entries: Vec<ReportEntry>,
 }
@@ -36,6 +37,7 @@ pub(super) struct BalanceSheetEntry {
 pub(super) struct BalanceSheetSnapshot {
     pub(super) accounts: Vec<Account>,
     pub(super) entries: Vec<BalanceSheetEntry>,
+    pub(super) scoped_account_ids: HashSet<i64>,
 }
 
 pub(super) struct ReportMonths {
@@ -341,12 +343,26 @@ impl Store {
         Ok(assignments)
     }
 
-    pub(super) async fn report_snapshot(&self) -> AppResult<ReportSnapshot> {
+    pub(super) async fn report_snapshot(
+        &self,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<ReportSnapshot> {
         // A deferred read transaction gives accounts, categories, and entries one
         // consistent SQLite snapshot without taking a write lock. Ordinary reports
         // deliberately never query label tables.
         let mut transaction = self.pool.begin().await?;
         let hidden_report_accounts = Self::read_hidden_report_accounts(&mut transaction).await?;
+        let scoped_account_ids =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .filter_map(|(id, owner)| {
+                    Store::account_in_scope(owner, member_id, enforce, scope).then_some(id)
+                })
+                .collect::<HashSet<_>>();
         let categories = sqlx::query_as::<_, Category>(
             "SELECT c.id, c.name, c.kind, c.parent_id, p.name AS parent_name,
                     c.color, c.icon, c.sort_order, c.archived_at, c.created_at
@@ -360,12 +376,18 @@ impl Store {
         transaction.commit().await?;
         Ok(ReportSnapshot {
             hidden_report_accounts,
+            scoped_account_ids,
             categories,
             entries,
         })
     }
 
-    pub(super) async fn balance_sheet_snapshot(&self) -> AppResult<BalanceSheetSnapshot> {
+    pub(super) async fn balance_sheet_snapshot(
+        &self,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<BalanceSheetSnapshot> {
         let mut transaction = self.pool.begin().await?;
         let accounts = sqlx::query_as::<_, Account>(
             "SELECT id, name, currency, opening_balance_minor, created_at, account_type,
@@ -380,11 +402,30 @@ impl Store {
         )
         .fetch_all(&mut *transaction)
         .await?;
+        let scoped_account_ids =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .filter_map(|(id, owner)| {
+                    Store::account_in_scope(owner, member_id, enforce, scope).then_some(id)
+                })
+                .collect::<HashSet<_>>();
         transaction.commit().await?;
-        Ok(BalanceSheetSnapshot { accounts, entries })
+        Ok(BalanceSheetSnapshot {
+            accounts,
+            entries,
+            scoped_account_ids,
+        })
     }
 
-    pub async fn net_earnings_report(&self, month: &str) -> AppResult<NetEarningsReport> {
+    pub async fn net_earnings_report(
+        &self,
+        month: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<NetEarningsReport> {
         let ReportMonths {
             month,
             prior_month,
@@ -393,9 +434,10 @@ impl Store {
             prior_start,
             prior_end,
         } = Self::report_months(month)?;
-        let snapshot = self.report_snapshot().await?;
+        let snapshot = self.report_snapshot(member_id, enforce, scope).await?;
         let categories = snapshot.categories;
         let hidden_report_accounts = snapshot.hidden_report_accounts;
+        let scoped_account_ids = snapshot.scoped_account_ids;
         let entries = snapshot.entries;
 
         let category_ids = categories
@@ -406,7 +448,9 @@ impl Store {
         let mut prior = PeriodAmount::default();
         let mut invalid_date_entry_count = 0_i128;
         for entry in entries {
-            if hidden_report_accounts.contains(&entry.account_id) {
+            if !scoped_account_ids.contains(&entry.account_id)
+                || hidden_report_accounts.contains(&entry.account_id)
+            {
                 continue;
             }
             let Some(date) = date_only(&entry.occurred_at) else {
@@ -507,7 +551,13 @@ impl Store {
         })
     }
 
-    pub async fn items_summary_report(&self, month: &str) -> AppResult<ItemsSummaryReport> {
+    pub async fn items_summary_report(
+        &self,
+        month: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<ItemsSummaryReport> {
         let ReportMonths {
             month,
             current_start,
@@ -516,15 +566,18 @@ impl Store {
         } = Self::report_months(month)?;
         let ReportSnapshot {
             hidden_report_accounts,
+            scoped_account_ids,
             entries,
             ..
-        } = self.report_snapshot().await?;
+        } = self.report_snapshot(member_id, enforce, scope).await?;
         let mut income_items = HashMap::<String, ItemAmount>::new();
         let mut expense_items = HashMap::<String, ItemAmount>::new();
         let mut current = CategoryAmount::default();
         let mut invalid_date_entry_count = 0_i128;
         for entry in entries {
-            if hidden_report_accounts.contains(&entry.account_id) {
+            if !scoped_account_ids.contains(&entry.account_id)
+                || hidden_report_accounts.contains(&entry.account_id)
+            {
                 continue;
             }
             let Some(date) = date_only(&entry.occurred_at) else {
@@ -570,7 +623,13 @@ impl Store {
         })
     }
 
-    pub async fn label_report(&self, month: &str) -> AppResult<LabelReport> {
+    pub async fn label_report(
+        &self,
+        month: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<LabelReport> {
         let ReportMonths {
             month,
             current_start,
@@ -579,11 +638,22 @@ impl Store {
         } = Self::report_months(month)?;
         let mut transaction = self.pool.begin().await?;
         let hidden_report_accounts = Self::read_hidden_report_accounts(&mut transaction).await?;
+        let scoped_account_ids =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .filter_map(|(id, owner)| {
+                    Store::account_in_scope(owner, member_id, enforce, scope).then_some(id)
+                })
+                .collect::<HashSet<_>>();
         let entries = Self::read_report_entries(&mut transaction).await?;
         let mut eligible_entries = Vec::new();
         let mut invalid_date_entry_count = 0_i128;
         for entry in entries {
-            if hidden_report_accounts.contains(&entry.account_id) {
+            if !scoped_account_ids.contains(&entry.account_id)
+                || hidden_report_accounts.contains(&entry.account_id)
+            {
                 continue;
             }
             let Some(date) = date_only(&entry.occurred_at) else {
@@ -703,7 +773,13 @@ impl Store {
         })
     }
 
-    pub async fn daily_summary_report(&self, anchor_date: &str) -> AppResult<DailySummaryReport> {
+    pub async fn daily_summary_report(
+        &self,
+        anchor_date: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<DailySummaryReport> {
         if !is_valid_calendar_date(anchor_date) {
             return Err(AppError::BadRequest(
                 "anchor_date must be a valid calendar date in YYYY-MM-DD format".to_string(),
@@ -735,15 +811,18 @@ impl Store {
         let start_7 = start_7_date.to_string();
         let ReportSnapshot {
             hidden_report_accounts,
+            scoped_account_ids,
             entries,
             ..
-        } = self.report_snapshot().await?;
+        } = self.report_snapshot(member_id, enforce, scope).await?;
         let mut daily_expenses = BTreeMap::<String, i128>::new();
         let mut total_7 = 0_i128;
         let mut total_30 = 0_i128;
         let mut invalid_date_entry_count = 0_i128;
         for entry in entries {
-            if hidden_report_accounts.contains(&entry.account_id) {
+            if !scoped_account_ids.contains(&entry.account_id)
+                || hidden_report_accounts.contains(&entry.account_id)
+            {
                 continue;
             }
             let Some(date) = date_only(&entry.occurred_at) else {
@@ -803,6 +882,9 @@ impl Store {
         &self,
         month: &str,
         months: usize,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
     ) -> AppResult<CashFlowTrendReport> {
         if !(2..=24).contains(&months) {
             return Err(AppError::BadRequest(
@@ -831,16 +913,26 @@ impl Store {
             }
         }
         requested.reverse();
-        let BalanceSheetSnapshot { accounts, entries } = self.balance_sheet_snapshot().await?;
+        let BalanceSheetSnapshot {
+            accounts,
+            entries,
+            scoped_account_ids,
+        } = self
+            .balance_sheet_snapshot(member_id, enforce, scope)
+            .await?;
         let visible: HashSet<i64> = accounts
             .iter()
-            .filter(|account| !account.hide_from_reports)
+            .filter(|account| {
+                !account.hide_from_reports && scoped_account_ids.contains(&account.id)
+            })
             .map(|account| account.id)
             .collect();
         let mut valid_entries = Vec::new();
         let mut invalid_count = 0_i128;
         for entry in entries {
-            if !visible.contains(&entry.account_id) {
+            if !visible.contains(&entry.account_id)
+                || !scoped_account_ids.contains(&entry.account_id)
+            {
                 continue;
             }
             match date_only(&entry.occurred_at) {
@@ -849,7 +941,9 @@ impl Store {
             }
         }
         let mut legacy_count = 0_i128;
-        for account in accounts.iter().filter(|account| !account.hide_from_reports) {
+        for account in accounts.iter().filter(|account| {
+            !account.hide_from_reports && scoped_account_ids.contains(&account.id)
+        }) {
             match account.opening_date.as_deref() {
                 None => legacy_count += 1,
                 Some(date) if !is_valid_calendar_date(date) => {
@@ -880,7 +974,9 @@ impl Store {
             }
             let mut net_worth = 0_i128;
             let mut groups = HashMap::<&str, i128>::new();
-            for account in accounts.iter().filter(|account| !account.hide_from_reports) {
+            for account in accounts.iter().filter(|account| {
+                !account.hide_from_reports && scoped_account_ids.contains(&account.id)
+            }) {
                 let opening = if account
                     .opening_date
                     .as_deref()
@@ -927,7 +1023,13 @@ impl Store {
         })
     }
 
-    pub async fn balance_sheet_report(&self, month: &str) -> AppResult<BalanceSheetReport> {
+    pub async fn balance_sheet_report(
+        &self,
+        month: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<BalanceSheetReport> {
         let ReportMonths {
             month,
             prior_month,
@@ -937,7 +1039,13 @@ impl Store {
         } = Self::report_months(month)?;
         let prior_date = inclusive_month_end(&prior_end)?;
         let current_date = inclusive_month_end(&current_end)?;
-        let BalanceSheetSnapshot { accounts, entries } = self.balance_sheet_snapshot().await?;
+        let BalanceSheetSnapshot {
+            accounts,
+            entries,
+            scoped_account_ids,
+        } = self
+            .balance_sheet_snapshot(member_id, enforce, scope)
+            .await?;
         let hidden_accounts = accounts
             .iter()
             .filter(|account| account.hide_from_reports)
@@ -947,7 +1055,9 @@ impl Store {
         let mut current_deltas = HashMap::<i64, i128>::new();
         let mut invalid_date_entry_count = 0_i128;
         for entry in entries {
-            if hidden_accounts.contains(&entry.account_id) {
+            if hidden_accounts.contains(&entry.account_id)
+                || !scoped_account_ids.contains(&entry.account_id)
+            {
                 continue;
             }
             let Some(date) = date_only(&entry.occurred_at) else {
@@ -972,7 +1082,7 @@ impl Store {
         let mut current_net_worth = 0_i128;
         let mut legacy_opening_account_count = 0_i128;
         for account in accounts {
-            if account.hide_from_reports {
+            if account.hide_from_reports || !scoped_account_ids.contains(&account.id) {
                 continue;
             }
             let opening = i128::from(account.opening_balance_minor);

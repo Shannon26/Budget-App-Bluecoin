@@ -315,6 +315,7 @@ mod household;
 mod labels;
 mod ledger;
 mod reports;
+mod scoping;
 mod transactions;
 mod transfer_requests;
 mod transfers;

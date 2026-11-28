@@ -3143,7 +3143,7 @@ test("Card Summary ignores stale selections and errors and recovers on retry", a
 });
 
 test("Card Summary has an explicit empty state without report-visible cards", async ({ page }) => {
-  await page.route("**/api/state", async (route) => {
+  await page.route(/\/api\/state(?:\?|$)/, async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",

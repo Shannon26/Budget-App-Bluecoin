@@ -3,10 +3,12 @@ import { api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
 import { formatMinor } from "../../shared/money";
 import type { CashFlowTrendReport } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "./ScopeToggle";
 
 export default function CashFlowTrend() {
   const [month, setMonth] = useState(() => localDateValue().slice(0, 7));
   const [months, setMonths] = useState(6);
+  const [scope, setScope] = useAccountScope();
   const [result, setResult] = useState<CashFlowTrendReport | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -17,7 +19,7 @@ export default function CashFlowTrend() {
     setStatus("loading");
     setResult(null);
     try {
-      const report = await api.cashFlowTrend(month, months);
+      const report = await api.cashFlowTrend(month, months, scope);
       if (request !== sequence.current) return;
       if (report.month !== month || report.points.length !== months) {
         throw new Error("The report did not match the selected period");
@@ -29,7 +31,7 @@ export default function CashFlowTrend() {
       setError(reason instanceof Error ? reason.message : "Could not load the report");
       setStatus("error");
     }
-  }, [month, months]);
+  }, [month, months, scope]);
 
   useEffect(() => {
     void load();
@@ -69,6 +71,7 @@ export default function CashFlowTrend() {
           </select>
         </label>
       </div>
+      <ScopeToggle value={scope} onChange={setScope} />
       {status === "loading" && <div className="empty-state" role="status">Loading report…</div>}
       {status === "error" && <div className="empty-state report-error" role="alert">
         <p>{error}</p><button type="button" className="secondary-button" onClick={() => void load()}>Try again</button>

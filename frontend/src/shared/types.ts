@@ -2,6 +2,7 @@ export type TransactionKind = "income" | "expense";
 export type EntryKind = TransactionKind | "transfer" | "transfer_in" | "transfer_out";
 
 export type AccountGroup = "asset" | "liability" | "unclassified";
+export type AccountScope = "household" | "mine";
 
 export interface AccountTypeDefinition {
   value: string;
@@ -362,6 +363,7 @@ export interface FilterDefinition {
   amount_min_minor?: number | null;
   amount_max_minor?: number | null;
   batch_id?: string | null;
+  scope?: AccountScope;
 }
 
 export interface SavedFilter {

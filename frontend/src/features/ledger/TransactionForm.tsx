@@ -21,7 +21,9 @@ export default function TransactionForm({
   data: BudgetState;
   forms: OverviewForms;
 }) {
-  const selectableAccounts = data.accounts.filter(isAccountSelectable);
+  const selectableAccounts = data.accounts.filter(
+    (account) => account.can_write && isAccountSelectable(account),
+  );
 
   return (
     <section className="panel form-panel">

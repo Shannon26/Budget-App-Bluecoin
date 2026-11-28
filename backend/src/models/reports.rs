@@ -5,32 +5,44 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize)]
 pub struct NetEarningsReportQuery {
     pub month: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ItemsSummaryReportQuery {
     pub month: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LabelReportQuery {
     pub month: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DailySummaryReportQuery {
     pub anchor_date: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BalanceSheetReportQuery {
     pub month: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CashFlowTrendQuery {
     pub month: String,
     pub months: usize,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +65,8 @@ pub struct CashFlowTrendReport {
 pub struct CreditCardReportQuery {
     pub account_id: i64,
     pub anchor_date: String,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
 }
 
 #[derive(Debug, Clone, Serialize)]

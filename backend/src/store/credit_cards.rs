@@ -200,11 +200,27 @@ impl Store {
         &self,
         account_id: i64,
         anchor_date: &str,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
     ) -> AppResult<CreditCardReport> {
         if !is_valid_calendar_date(anchor_date) {
             return Err(AppError::BadRequest(
                 "anchor_date must be a valid calendar date in YYYY-MM-DD format".to_string(),
             ));
+        }
+        if scope == AccountScope::Mine {
+            let owner = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT owner_member_id FROM accounts WHERE id = ?",
+            )
+            .bind(account_id)
+            .fetch_one(&self.pool)
+            .await?;
+            if !Store::account_in_scope(owner, member_id, enforce, scope) {
+                return Err(AppError::NotFound(format!(
+                    "credit card {account_id} was not found in My accounts"
+                )));
+            }
         }
         let CardSnapshot { account, entries } = self.credit_card_snapshot(account_id).await?;
         let mut current_balance = i128::from(account.opening_balance_minor);

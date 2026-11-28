@@ -22,6 +22,19 @@ impl Store {
         })
     }
 
+    pub(super) fn account_in_scope(
+        owner_member_id: Option<i64>,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> bool {
+        match scope {
+            AccountScope::Household => true,
+            AccountScope::Mine if enforce => owner_member_id == Some(member_id),
+            AccountScope::Mine => owner_member_id.is_none() || owner_member_id == Some(member_id),
+        }
+    }
+
     pub(super) fn validate_amount(amount_minor: i64) -> AppResult<()> {
         if amount_minor <= 0 {
             return Err(AppError::BadRequest(
@@ -96,7 +109,12 @@ impl Store {
         .ok_or_else(|| AppError::NotFound(format!("account {account_id} was not found")))
     }
 
-    pub async fn state(&self, member_id: i64, enforce: bool) -> AppResult<StateResponse> {
+    pub async fn state(
+        &self,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<StateResponse> {
         let current_member = self.member(member_id).await?;
         let pending_incoming_requests = self.pending_incoming_count(member_id).await?;
         let account_owners =
@@ -128,6 +146,14 @@ impl Store {
         let mut income_minor = 0_i128;
         let mut expense_minor = 0_i128;
         for (account_id, kind, amount_minor) in entry_deltas {
+            if !Self::account_in_scope(
+                account_owners.get(&account_id).copied().flatten(),
+                member_id,
+                enforce,
+                scope,
+            ) {
+                continue;
+            }
             let delta = match kind.as_str() {
                 "income" => i128::from(amount_minor),
                 "expense" | "transfer_out" => -i128::from(amount_minor),
@@ -146,6 +172,14 @@ impl Store {
 
         let accounts = account_rows
             .into_iter()
+            .filter(|account| {
+                Self::account_in_scope(
+                    account_owners.get(&account.id).copied().flatten(),
+                    member_id,
+                    enforce,
+                    scope,
+                )
+            })
             .map(|account| {
                 let balance = i64::try_from(balances.get(&account.id).copied().unwrap_or(0))
                     .map_err(|_| {
@@ -191,11 +225,20 @@ impl Store {
             })?,
         };
         let categories = self.categories().await?;
-        let category_totals = self.category_totals().await?;
+        let category_totals = self
+            .category_totals_scoped(member_id, enforce, scope)
+            .await?;
         let saved_filters = self.saved_filters(member_id).await?;
         let labels = self.labels().await?;
         let mut entries = self
-            .ledger(FilterDefinition::default(), None, None)
+            .ledger_scoped(
+                FilterDefinition::default(),
+                None,
+                None,
+                Some(member_id),
+                enforce,
+                scope,
+            )
             .await?
             .entries;
         self.annotate_ledger_entries(&mut entries, member_id, enforce)

@@ -240,7 +240,13 @@ export default function App() {
 
   const closeProfileSwitch = useCallback(() => setProfileModal(null), []);
 
-  const overviewForms = useOverviewForms(data, refresh, onMessage);
+  const overviewForms = useOverviewForms(
+    data,
+    refresh,
+    onMessage,
+    currentMember,
+    householdEnabled,
+  );
   const memberContext = {
     householdEnabled,
     currentMember,

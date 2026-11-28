@@ -12,7 +12,17 @@ pub(crate) async fn net_earnings(
     Query(query): Query<NetEarningsReportQuery>,
 ) -> AppResult<Json<NetEarningsReport>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.net_earnings_report(&query.month).await?))
+    Ok(Json(
+        state
+            .store
+            .net_earnings_report(
+                &query.month,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
+            .await?,
+    ))
 }
 
 pub(crate) async fn items_summary(
@@ -21,7 +31,17 @@ pub(crate) async fn items_summary(
     Query(query): Query<ItemsSummaryReportQuery>,
 ) -> AppResult<Json<ItemsSummaryReport>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.items_summary_report(&query.month).await?))
+    Ok(Json(
+        state
+            .store
+            .items_summary_report(
+                &query.month,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
+            .await?,
+    ))
 }
 
 pub(crate) async fn label_report(
@@ -30,7 +50,17 @@ pub(crate) async fn label_report(
     Query(query): Query<LabelReportQuery>,
 ) -> AppResult<Json<LabelReport>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.label_report(&query.month).await?))
+    Ok(Json(
+        state
+            .store
+            .label_report(
+                &query.month,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
+            .await?,
+    ))
 }
 
 pub(crate) async fn daily_summary(
@@ -40,7 +70,15 @@ pub(crate) async fn daily_summary(
 ) -> AppResult<Json<DailySummaryReport>> {
     ensure_household_member(&state, member).await?;
     Ok(Json(
-        state.store.daily_summary_report(&query.anchor_date).await?,
+        state
+            .store
+            .daily_summary_report(
+                &query.anchor_date,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
+            .await?,
     ))
 }
 
@@ -50,7 +88,17 @@ pub(crate) async fn balance_sheet(
     Query(query): Query<BalanceSheetReportQuery>,
 ) -> AppResult<Json<BalanceSheetReport>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.balance_sheet_report(&query.month).await?))
+    Ok(Json(
+        state
+            .store
+            .balance_sheet_report(
+                &query.month,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
+            .await?,
+    ))
 }
 
 pub(crate) async fn cash_flow_trend(
@@ -62,7 +110,13 @@ pub(crate) async fn cash_flow_trend(
     Ok(Json(
         state
             .store
-            .cash_flow_trend(&query.month, query.months)
+            .cash_flow_trend(
+                &query.month,
+                query.months,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
             .await?,
     ))
 }
@@ -76,7 +130,13 @@ pub(crate) async fn credit_card(
     Ok(Json(
         state
             .store
-            .credit_card_report(query.account_id, &query.anchor_date)
+            .credit_card_report(
+                query.account_id,
+                &query.anchor_date,
+                member.0,
+                state.identity.household_enabled,
+                query.scope,
+            )
             .await?,
     ))
 }

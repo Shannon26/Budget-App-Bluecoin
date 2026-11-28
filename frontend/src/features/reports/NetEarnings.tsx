@@ -6,6 +6,7 @@ import type {
   NetEarningsReport,
   ReportCategory,
 } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "./ScopeToggle";
 
 const MONTH_NAMES = [
   "January",
@@ -208,6 +209,7 @@ function CategoryTable({
 
 export default function NetEarnings() {
   const [month, setMonth] = useState(() => localDateValue().slice(0, 7));
+  const [scope, setScope] = useAccountScope();
   const [result, setResult] = useState<NetEarningsReport | null>(null);
   const [state, setState] = useState<LoadState>({ month, status: "loading" });
   const requestSequence = useRef(0);
@@ -218,7 +220,7 @@ export default function NetEarnings() {
     const requestMonth = month;
     setState({ month: requestMonth, status: "loading" });
     try {
-      const next = await api.netEarnings(requestMonth);
+      const next = await api.netEarnings(requestMonth, scope);
       if (!mounted.current || request !== requestSequence.current || next.month !== requestMonth) {
         return;
       }
@@ -232,7 +234,7 @@ export default function NetEarnings() {
         message: reason instanceof Error ? reason.message : "Could not load Net Earnings",
       });
     }
-  }, [month]);
+  }, [month, scope]);
 
   useEffect(() => {
     mounted.current = true;
@@ -280,6 +282,8 @@ export default function NetEarnings() {
           />
         </label>
       </div>
+
+      <ScopeToggle value={scope} onChange={setScope} />
 
       <p className="field-hint report-range-hint">
         Supported comparison months: {MIN_MONTH} through {MAX_MONTH}.

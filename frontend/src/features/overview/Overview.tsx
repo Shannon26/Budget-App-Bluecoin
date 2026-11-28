@@ -1,6 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
+import { useMemberContext } from "../../shared/MemberContext";
 import type { BudgetState } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "../reports/ScopeToggle";
 import AccountForm from "../accounts/AccountForm";
 import AccountTypeEditor from "../accounts/AccountTypeEditor";
 import {
@@ -36,7 +39,7 @@ function initials(name: string): string {
 }
 
 export default function Overview({
-  data,
+  data: householdData,
   loading,
   refresh,
   forms,
@@ -45,6 +48,46 @@ export default function Overview({
   onOpenLedger,
   onOpenCategories,
 }: OverviewProps) {
+  const { currentMember } = useMemberContext();
+  const [scope, setScope] = useAccountScope();
+  const [scopedData, setScopedData] = useState<BudgetState | null>(null);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const data = useMemo(() => {
+    if (scope === "household") return householdData;
+    return scopedData ?? {
+      ...householdData,
+      accounts: [],
+      totals: { income_minor: 0, expense_minor: 0 },
+      category_totals: [],
+      entries: [],
+    };
+  }, [householdData, scope, scopedData]);
+
+  useEffect(() => {
+    if (scope === "household") {
+      setScopedData(null);
+      setScopeLoading(false);
+      return;
+    }
+    let current = true;
+    setScopeLoading(true);
+    setScopedData(null);
+    void api
+      .state("mine")
+      .then((next) => {
+        if (current) setScopedData(next);
+      })
+      .catch((reason) => {
+        if (current) onMessage(reason instanceof Error ? reason.message : "Could not load account scope", true);
+      })
+      .finally(() => {
+        if (current) setScopeLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [householdData, onMessage, scope]);
+
   const totalBalance = useMemo(
     () => data.accounts.reduce((sum, account) => sum + account.balance_minor, 0),
     [data.accounts],
@@ -64,6 +107,8 @@ export default function Overview({
 
   return (
     <>
+      <ScopeToggle value={scope} onChange={setScope} />
+      {scopeLoading && <p className="field-hint" role="status">Loading account scope…</p>}
       <section className="hero">
         <div>
           <p className="eyebrow">A clear view, without the clutter</p>
@@ -100,7 +145,7 @@ export default function Overview({
         </article>
       </section>
 
-      <DailySummary appState={data} />
+      <DailySummary appState={data} scope={scope} />
 
       <div className="dashboard-grid">
         <section className="panel accounts-panel">
@@ -140,6 +185,13 @@ export default function Overview({
                       <span className="currency-chip">{account.currency}</span>
                     </div>
                     <h3>{account.name}</h3>
+                    {householdData.household_enabled && (
+                      <span className="owner-badge" data-testid={`account-owner-${account.id}`}>
+                        {account.owner_member_id === null
+                          ? "Unassigned"
+                          : `Member ${account.owner_member_id}${account.owner_member_id === currentMember?.id ? " · Mine" : ""}`}
+                      </span>
+                    )}
                     <div
                       className="account-classification"
                       data-testid={`account-classification-${account.id}`}
@@ -234,8 +286,8 @@ export default function Overview({
       )}
 
       <div className="workspace-grid">
-        <TransactionForm data={data} forms={forms} />
-        <TransferForm data={data} forms={forms} />
+        <TransactionForm data={householdData} forms={forms} />
+        <TransferForm data={householdData} forms={forms} />
       </div>
 
       {categorySpotlight.length > 0 && (

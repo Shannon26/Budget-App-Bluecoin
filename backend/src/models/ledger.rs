@@ -25,6 +25,8 @@ pub struct LedgerEntry {
     pub saved_by_member_id: Option<i64>,
     pub saved_by_member_name: Option<String>,
     pub source_batch_id: Option<String>,
+    pub can_reverse: bool,
+    pub already_reversed: bool,
 }
 
 impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
@@ -51,6 +53,8 @@ impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
             saved_by_member_id: None,
             saved_by_member_name: None,
             source_batch_id: None,
+            can_reverse: false,
+            already_reversed: false,
         })
     }
 }
@@ -103,6 +107,8 @@ pub struct LedgerPageQuery {
     pub amount_max_minor: Option<i64>,
     #[serde(default)]
     pub batch_id: Option<String>,
+    #[serde(default)]
+    pub scope: crate::models::AccountScope,
     #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default)]

@@ -2,7 +2,7 @@ use super::Store;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use chrono::Utc;
-use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 use std::collections::BTreeMap;
 
 impl Store {
@@ -27,17 +27,35 @@ impl Store {
         .map_err(AppError::from)
     }
 
-    pub async fn category_totals(&self) -> AppResult<Vec<CategoryTotal>> {
-        let rows = sqlx::query_as::<_, (Option<i64>, String, String, i64)>(
+    pub async fn category_totals_scoped(
+        &self,
+        member_id: i64,
+        enforce: bool,
+        scope: AccountScope,
+    ) -> AppResult<Vec<CategoryTotal>> {
+        let mut query = QueryBuilder::<Sqlite>::new(
             "SELECT e.category_id, e.kind, COALESCE(c.name, 'Uncategorized') AS name,
                     e.amount_minor
              FROM entries e
+             JOIN accounts a ON a.id = e.account_id
              LEFT JOIN categories c ON c.id = e.category_id
-             WHERE e.kind IN ('income', 'expense')
-             ORDER BY e.kind, name, e.id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+             WHERE e.kind IN ('income', 'expense')",
+        );
+        if scope == AccountScope::Mine {
+            if enforce {
+                query.push(" AND a.owner_member_id = ");
+                query.push_bind(member_id);
+            } else {
+                query.push(" AND (a.owner_member_id IS NULL OR a.owner_member_id = ");
+                query.push_bind(member_id);
+                query.push(")");
+            }
+        }
+        query.push(" ORDER BY e.kind, name, e.id");
+        let rows = query
+            .build_query_as::<(Option<i64>, String, String, i64)>()
+            .fetch_all(&self.pool)
+            .await?;
         let mut totals = BTreeMap::<(String, String, Option<i64>), (i128, i64)>::new();
         for (category_id, kind, name, amount_minor) in rows {
             let total = totals.entry((kind, name, category_id)).or_default();

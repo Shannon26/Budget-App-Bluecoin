@@ -158,6 +158,10 @@ test("prompt batch resolves accounts, saves, and appears in the ledger", async (
   await expect(
     page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Coffee" }),
   ).toHaveCount(1);
+  await page.locator('[data-testid^="ledger-row-expense-"]').filter({ hasText: "Lunch" }).click();
+  await expect(page.getByTestId("ledger-attribution")).toContainText("Saved by Member A");
+  await expect(page.getByTestId("ledger-attribution")).toContainText(`Batch ${batchId}`);
+  await page.getByRole("button", { name: "Close details" }).click();
   await page.reload();
   await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
   await expect(

@@ -178,6 +178,22 @@ button:disabled {
   gap: 10px;
 }
 
+.scope-toggle {
+  margin: 18px 0;
+}
+
+.owner-badge {
+  display: inline-flex;
+  width: fit-content;
+  padding: 3px 7px;
+  border: 1px solid rgba(66, 107, 138, 0.18);
+  border-radius: 999px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font-size: 10px;
+  font-weight: 750;
+}
+
 .hero {
   position: relative;
   display: grid;

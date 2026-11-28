@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { api } from "../../shared/api";
 import { dateTimeValue, localDateValue } from "../../shared/date";
 import { parseMinorUnits } from "../../shared/money";
-import type { Account, BudgetState, TransactionKind } from "../../shared/types";
+import type { Account, BudgetState, Member, TransactionKind } from "../../shared/types";
 import { isAccountSelectable } from "../accounts/accountClassification";
+
 
 interface SelectionState {
   initialized: boolean;
@@ -32,20 +33,20 @@ const DEFAULT_TRANSACTION_CLEAR_FIELDS: TransactionClearField[] = [
   "reconciled",
 ];
 
-function readUnnamedTransactionName(): string {
+function readUnnamedTransactionName(key: string): string {
   try {
     return typeof window === "undefined"
       ? ""
-      : window.localStorage.getItem(UNNAMED_TRANSACTION_NAME_KEY) ?? "";
+      : window.localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function readTransactionClearFields(): TransactionClearField[] {
+function readTransactionClearFields(key: string): TransactionClearField[] {
   try {
     if (typeof window === "undefined") return [...DEFAULT_TRANSACTION_CLEAR_FIELDS];
-    const stored = window.localStorage.getItem(TRANSACTION_CLEAR_FIELDS_KEY);
+    const stored = window.localStorage.getItem(key);
     if (!stored) return [...DEFAULT_TRANSACTION_CLEAR_FIELDS];
     const parsed: unknown = JSON.parse(stored);
     if (!Array.isArray(parsed)) return [...DEFAULT_TRANSACTION_CLEAR_FIELDS];
@@ -73,7 +74,12 @@ export function useOverviewForms(
   data: BudgetState,
   refresh: () => Promise<void>,
   onMessage: (message: string, error?: boolean) => void,
+  currentMember: Member | null,
+  householdEnabled: boolean,
 ) {
+  const memberSuffix = householdEnabled && currentMember ? `.${currentMember.id}` : "";
+  const unnamedNameKey = `${UNNAMED_TRANSACTION_NAME_KEY}${memberSuffix}`;
+  const clearFieldsKey = `${TRANSACTION_CLEAR_FIELDS_KEY}${memberSuffix}`;
   const [submitting, setSubmitting] = useState(false);
   const transactionSubmission = useRef(false);
 
@@ -91,32 +97,36 @@ export function useOverviewForms(
   const [transactionKind, setTransactionKind] = useState<TransactionKind>("expense");
   const [transactionName, setTransactionName] = useState("");
   const [unnamedTransactionName, setUnnamedTransactionNameState] = useState(
-    readUnnamedTransactionName,
+    () => readUnnamedTransactionName(unnamedNameKey),
   );
   const setUnnamedTransactionName = useCallback((value: string) => {
     setUnnamedTransactionNameState(value);
     try {
       if (value) {
-        window.localStorage.setItem(UNNAMED_TRANSACTION_NAME_KEY, value);
+        window.localStorage.setItem(unnamedNameKey, value);
       } else {
-        window.localStorage.removeItem(UNNAMED_TRANSACTION_NAME_KEY);
+        window.localStorage.removeItem(unnamedNameKey);
       }
     } catch {
       // The controlled in-session preference remains usable when storage is unavailable.
     }
-  }, []);
+  }, [unnamedNameKey]);
   const [transactionClearFields, setTransactionClearFieldsState] = useState(
-    readTransactionClearFields,
+    () => readTransactionClearFields(clearFieldsKey),
   );
   const setTransactionClearFields = useCallback((fields: TransactionClearField[]) => {
     const normalized = TRANSACTION_CLEAR_FIELDS.filter((field) => fields.includes(field));
     setTransactionClearFieldsState(normalized);
     try {
-      window.localStorage.setItem(TRANSACTION_CLEAR_FIELDS_KEY, JSON.stringify(normalized));
+      window.localStorage.setItem(clearFieldsKey, JSON.stringify(normalized));
     } catch {
       // The controlled in-session settings remain usable when storage is unavailable.
     }
-  }, []);
+  }, [clearFieldsKey]);
+  useEffect(() => {
+    setUnnamedTransactionNameState(readUnnamedTransactionName(unnamedNameKey));
+    setTransactionClearFieldsState(readTransactionClearFields(clearFieldsKey));
+  }, [clearFieldsKey, unnamedNameKey]);
   const resetTransactionClearFields = useCallback(() => {
     setTransactionClearFields([...DEFAULT_TRANSACTION_CLEAR_FIELDS]);
   }, [setTransactionClearFields]);
@@ -163,32 +173,36 @@ export function useOverviewForms(
     () => data.accounts.filter(isAccountSelectable),
     [data.accounts],
   );
+  const writableAccounts = useMemo(
+    () => data.accounts.filter((account) => account.can_write && isAccountSelectable(account)),
+    [data.accounts],
+  );
 
   useEffect(() => {
     if (transactionAccountId) {
       transactionAccountSelection.current.initialized = true;
-      if (!selectableAccounts.some((account) => `${account.id}` === transactionAccountId)) {
+      if (!writableAccounts.some((account) => `${account.id}` === transactionAccountId)) {
         setTransactionAccountIdState("");
       }
       return;
     }
-    if (transactionAccountSelection.current.initialized || selectableAccounts.length === 0) return;
+    if (transactionAccountSelection.current.initialized || writableAccounts.length === 0) return;
     transactionAccountSelection.current.initialized = true;
-    setTransactionAccountIdState(`${selectableAccounts[0].id}`);
-  }, [selectableAccounts, transactionAccountId]);
+    setTransactionAccountIdState(`${writableAccounts[0].id}`);
+  }, [transactionAccountId, writableAccounts]);
 
   useEffect(() => {
     if (transferFrom) {
       transferFromSelection.current.initialized = true;
-      if (!selectableAccounts.some((account) => `${account.id}` === transferFrom)) {
+      if (!writableAccounts.some((account) => `${account.id}` === transferFrom)) {
         setTransferFromState("");
       }
       return;
     }
-    if (transferFromSelection.current.initialized || selectableAccounts.length === 0) return;
+    if (transferFromSelection.current.initialized || writableAccounts.length === 0) return;
     transferFromSelection.current.initialized = true;
-    setTransferFromState(`${selectableAccounts[0].id}`);
-  }, [selectableAccounts, transferFrom]);
+    setTransferFromState(`${writableAccounts[0].id}`);
+  }, [transferFrom, writableAccounts]);
 
   useEffect(() => {
     if (transferTo) {
@@ -287,9 +301,9 @@ export function useOverviewForms(
   function resetTransactionFields(fields: TransactionClearField[]) {
     if (fields.includes("name")) setTransactionName("");
     if (fields.includes("account")) {
-      transactionAccountSelection.current.initialized = selectableAccounts.length > 0;
+      transactionAccountSelection.current.initialized = writableAccounts.length > 0;
       setTransactionAccountIdState(
-        selectableAccounts[0] ? `${selectableAccounts[0].id}` : "",
+        writableAccounts[0] ? `${writableAccounts[0].id}` : "",
       );
     }
     if (fields.includes("category")) setTransactionCategoryId("");

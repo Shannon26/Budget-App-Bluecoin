@@ -1,5 +1,6 @@
 import type {
   AccountMetadata,
+  AccountScope,
   AccountUpdate,
   AssignmentSelection,
   AssignmentView,
@@ -136,22 +137,23 @@ async function downloadCsv(path: string): Promise<Blob> {
 
 export const api = {
   health: () => request<HealthResponse>("/health", undefined, "none"),
-  state: () => request<BudgetState>("/state"),
-  netEarnings: (month: string) =>
-    request<NetEarningsReport>(`/reports/net-earnings?month=${encodeURIComponent(month)}`),
-  itemsSummary: (month: string) =>
-    request<ItemsSummaryReport>(`/reports/items-summary?month=${encodeURIComponent(month)}`),
-  labelReport: (month: string) =>
-    request<LabelReport>(`/reports/labels?month=${encodeURIComponent(month)}`),
-  dailySummary: (anchorDate: string) =>
-    request<DailySummaryReport>(`/reports/daily-summary?anchor_date=${encodeURIComponent(anchorDate)}`),
-  balanceSheet: (month: string) =>
-    request<BalanceSheetReport>(`/reports/balance-sheet?month=${encodeURIComponent(month)}`),
-  cashFlowTrend: (month: string, months: number) =>
-    request<CashFlowTrendReport>(`/reports/cash-flow-trend?month=${encodeURIComponent(month)}&months=${months}`),
-  creditCard: (accountId: number, anchorDate: string) =>
+  state: (scope: AccountScope = "household") =>
+    request<BudgetState>(`/state?scope=${scope}`),
+  netEarnings: (month: string, scope: AccountScope = "household") =>
+    request<NetEarningsReport>(`/reports/net-earnings?month=${encodeURIComponent(month)}&scope=${scope}`),
+  itemsSummary: (month: string, scope: AccountScope = "household") =>
+    request<ItemsSummaryReport>(`/reports/items-summary?month=${encodeURIComponent(month)}&scope=${scope}`),
+  labelReport: (month: string, scope: AccountScope = "household") =>
+    request<LabelReport>(`/reports/labels?month=${encodeURIComponent(month)}&scope=${scope}`),
+  dailySummary: (anchorDate: string, scope: AccountScope = "household") =>
+    request<DailySummaryReport>(`/reports/daily-summary?anchor_date=${encodeURIComponent(anchorDate)}&scope=${scope}`),
+  balanceSheet: (month: string, scope: AccountScope = "household") =>
+    request<BalanceSheetReport>(`/reports/balance-sheet?month=${encodeURIComponent(month)}&scope=${scope}`),
+  cashFlowTrend: (month: string, months: number, scope: AccountScope = "household") =>
+    request<CashFlowTrendReport>(`/reports/cash-flow-trend?month=${encodeURIComponent(month)}&months=${months}&scope=${scope}`),
+  creditCard: (accountId: number, anchorDate: string, scope: AccountScope = "household") =>
     request<CreditCardReport>(
-      `/reports/credit-card?account_id=${accountId}&anchor_date=${encodeURIComponent(anchorDate)}`,
+      `/reports/credit-card?account_id=${accountId}&anchor_date=${encodeURIComponent(anchorDate)}&scope=${scope}`,
     ),
   createAccount: (input: {
     name: string;
@@ -266,10 +268,10 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ reconciled }),
     }),
-  ledger: (filter: FilterDefinition, offset = 0) =>
-    request<LedgerPage>(ledgerPath(filter, offset)),
-  downloadLedgerCsv: (filter: FilterDefinition) =>
-    downloadCsv(`/ledger/export${filterQuery(filter)}`),
+  ledger: (filter: FilterDefinition, offset = 0, scope: AccountScope = "household") =>
+    request<LedgerPage>(ledgerPath({ ...filter, scope }, offset)),
+  downloadLedgerCsv: (filter: FilterDefinition, scope: AccountScope = "household") =>
+    downloadCsv(`/ledger/export${filterQuery({ ...filter, scope })}`),
   categories: () => request<Category[]>("/categories"),
   createCategory: (input: {
     name: string;

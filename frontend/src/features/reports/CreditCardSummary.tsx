@@ -8,6 +8,7 @@ import type {
   CreditCardStatement,
   CreditCardStatementEvent,
 } from "../../shared/types";
+import ScopeToggle, { useAccountScope } from "./ScopeToggle";
 
 const MIN_ANCHOR = "0001-01-01";
 const MAX_ANCHOR = "9999-10-31";
@@ -315,14 +316,19 @@ function StatementDetails({ statement }: { statement: CreditCardStatement }) {
 }
 
 export default function CreditCardSummary({ accounts }: { accounts: Account[] }) {
+  const [scope, setScope] = useAccountScope();
   const cards = useMemo(
-    () => accounts.filter((account) => account.account_type === "credit_card" && !account.hide_from_reports),
-    [accounts],
+    () => accounts.filter((account) =>
+      account.account_type === "credit_card" &&
+      !account.hide_from_reports &&
+      (scope === "household" || account.can_write),
+    ),
+    [accounts, scope],
   );
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [anchorDate, setAnchorDate] = useState(() => localDateValue());
   const [result, setResult] = useState<CreditCardReport | null>(null);
-  const selectionKey = `${selectedAccountId}:${anchorDate}`;
+  const selectionKey = `${selectedAccountId}:${anchorDate}:${scope}`;
   const [state, setState] = useState<LoadState>({ key: selectionKey, status: "loading" });
   const requestSequence = useRef(0);
   const mounted = useRef(false);
@@ -346,7 +352,7 @@ export default function CreditCardSummary({ accounts }: { accounts: Account[] })
     const request = ++requestSequence.current;
     setState({ key: selectionKey, status: "loading" });
     try {
-      const next = await api.creditCard(Number(selectedAccountId), anchorDate);
+      const next = await api.creditCard(Number(selectedAccountId), anchorDate, scope);
       if (
         !mounted.current ||
         request !== requestSequence.current ||
@@ -366,7 +372,7 @@ export default function CreditCardSummary({ accounts }: { accounts: Account[] })
         message: reason instanceof Error ? reason.message : "Could not load Card Summary",
       });
     }
-  }, [anchorDate, selectedAccountId, selectionKey]);
+  }, [anchorDate, scope, selectedAccountId, selectionKey]);
 
   useEffect(() => {
     mounted.current = true;
@@ -439,6 +445,8 @@ export default function CreditCardSummary({ accounts }: { accounts: Account[] })
           </label>
         </div>
       </div>
+
+      <ScopeToggle value={scope} onChange={setScope} />
 
       {cards.length === 0 ? (
         <div className="empty-state" data-testid="card-empty">
