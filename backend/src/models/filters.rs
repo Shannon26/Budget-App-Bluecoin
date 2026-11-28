@@ -29,6 +29,7 @@ pub struct FilterDefinition {
     pub amount_min_minor: Option<i64>,
     #[serde(default)]
     pub amount_max_minor: Option<i64>,
+    pub batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

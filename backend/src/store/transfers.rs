@@ -8,6 +8,8 @@ impl Store {
     pub(super) async fn write_transfer(
         transaction: &mut SqliteConnection,
         request: TransferRequest,
+        saved_by_member_id: Option<i64>,
+        source_batch_id: Option<&str>,
     ) -> AppResult<i64> {
         Store::validate_amount(request.amount_minor)?;
         if request.from_account_id == request.to_account_id {
@@ -31,8 +33,8 @@ impl Store {
 
         let transfer_id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO transfers
-                (from_account_id, to_account_id, amount_minor, name, reconciled, note, occurred_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (from_account_id, to_account_id, amount_minor, name, reconciled, note, occurred_at, created_at, saved_by_member_id, source_batch_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING id",
         )
         .bind(request.from_account_id)
@@ -43,6 +45,8 @@ impl Store {
         .bind(&note)
         .bind(&occurred_at)
         .bind(&created_at)
+        .bind(saved_by_member_id)
+        .bind(source_batch_id)
         .fetch_one(&mut *transaction)
         .await?;
 
@@ -52,8 +56,8 @@ impl Store {
         ] {
             sqlx::query(
                 "INSERT INTO entries
-                    (kind, account_id, amount_minor, name, category_id, reconciled, note, occurred_at, created_at, transfer_id)
-                 VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
+                    (kind, account_id, amount_minor, name, category_id, reconciled, note, occurred_at, created_at, transfer_id, saved_by_member_id, source_batch_id)
+                 VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(kind)
             .bind(account_id)
@@ -64,6 +68,8 @@ impl Store {
             .bind(&occurred_at)
             .bind(&created_at)
             .bind(transfer_id)
+            .bind(saved_by_member_id)
+            .bind(source_batch_id)
             .execute(&mut *transaction)
             .await?;
         }
@@ -72,9 +78,27 @@ impl Store {
         Ok(transfer_id)
     }
 
+    #[allow(dead_code)]
     pub async fn create_transfer(&self, request: TransferRequest) -> AppResult<TransferResponse> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let id = Self::write_transfer(&mut transaction, request.clone()).await?;
+        let id = Self::write_transfer(&mut transaction, request.clone(), None, None).await?;
+        transaction.commit().await?;
+        Ok(TransferResponse {
+            id,
+            from_account_id: request.from_account_id,
+            to_account_id: request.to_account_id,
+            amount_minor: request.amount_minor,
+        })
+    }
+
+    pub async fn create_transfer_attributed(
+        &self,
+        request: TransferRequest,
+        member_id: i64,
+    ) -> AppResult<TransferResponse> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id =
+            Self::write_transfer(&mut transaction, request.clone(), Some(member_id), None).await?;
         transaction.commit().await?;
         Ok(TransferResponse {
             id,
@@ -155,18 +179,21 @@ impl Store {
         Ok(())
     }
 
-    pub async fn duplicate_transfer(&self, id: i64) -> AppResult<i64> {
+    pub async fn duplicate_transfer(&self, id: i64, member_id: i64) -> AppResult<i64> {
         let entry = self.transfer_detail(id).await?;
-        self.create_transfer(TransferRequest {
-            from_account_id: entry.account_id,
-            to_account_id: entry.counterpart_account_id.unwrap(),
-            amount_minor: entry.amount_minor,
-            name: entry.name,
-            reconciled: entry.reconciled,
-            note: Some(entry.note),
-            occurred_at: Some(entry.occurred_at),
-            labels: Some(entry.labels.into_iter().map(|label| label.id).collect()),
-        })
+        self.create_transfer_attributed(
+            TransferRequest {
+                from_account_id: entry.account_id,
+                to_account_id: entry.counterpart_account_id.unwrap(),
+                amount_minor: entry.amount_minor,
+                name: entry.name,
+                reconciled: entry.reconciled,
+                note: Some(entry.note),
+                occurred_at: Some(entry.occurred_at),
+                labels: Some(entry.labels.into_iter().map(|label| label.id).collect()),
+            },
+            member_id,
+        )
         .await
         .map(|response| response.id)
     }

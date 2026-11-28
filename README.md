@@ -406,6 +406,11 @@ CSV import is not implemented.
 - `saved_filters`: named JSON filter definitions.
 - `category_budgets`: one positive integer-paise limit per category and calendar month, with a composite uniqueness constraint.
 
+Migration `014_attribution_and_preferences.sql` is additive: existing ledger rows keep null
+attribution, existing saved filters become private to Member A, and pending transfer requests gain
+optional label persistence. New accounts, entries, transfers, and transfer legs record the saving
+member and source batch where applicable.
+
 Migration `002_categories_and_ledger.sql` is additive: it preserves all existing accounts, entries, transfers, amounts, and links. Existing entries receive an empty/default name, null category, and unreconciled status; existing transfer names default from their notes. Balances continue to derive from opening balances plus ledger entries.
 
 Migration `003_fix_dining_category.sql` moves the existing **Dining Out** category from **Food & Drink** to **Entertainment** to match the observed Bluecoins taxonomy. It changes only the parent pointer, so historical transaction assignments and category totals remain intact.

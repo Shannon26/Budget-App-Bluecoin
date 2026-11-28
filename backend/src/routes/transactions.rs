@@ -19,7 +19,10 @@ pub(crate) async fn create_transaction(
             request.account_id,
         )
         .await?;
-    let id = state.store.create_transaction(request).await?;
+    let id = state
+        .store
+        .create_transaction_attributed(request, member.0)
+        .await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
 }
 
@@ -69,7 +72,7 @@ pub(crate) async fn duplicate_transaction(
         .store
         .ensure_entry_write(state.identity.household_enabled, member.0, id)
         .await?;
-    let id = state.store.duplicate_transaction(id).await?;
+    let id = state.store.duplicate_transaction(id, member.0).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
 }
 

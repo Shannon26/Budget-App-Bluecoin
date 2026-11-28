@@ -5,7 +5,7 @@ use crate::models::*;
 use chrono::Utc;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Executor, Row, Sqlite, SqliteConnection};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Module-level entry point used by the Command Center batch save, which
 /// calls this helper by its module path inside its own transaction.
@@ -54,6 +54,11 @@ impl Store {
                 ))
             }
         };
+        let labels_json: Option<String> = row.try_get("labels_json")?;
+        let label_ids = labels_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<Vec<i64>>(value).ok())
+            .unwrap_or_default();
         Ok(TransferRequestRecord {
             id: row.try_get("id")?,
             source_account_id: row.try_get("source_account_id")?,
@@ -76,7 +81,26 @@ impl Store {
             can_reverse: false,
             already_reversed: false,
             is_legacy: false,
+            labels: Vec::new(),
+            label_ids,
         })
+    }
+
+    async fn attach_request_labels(&self, requests: &mut [TransferRequestRecord]) -> AppResult<()> {
+        let labels = sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM labels")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|(id, name)| (id, Label { id, name }))
+            .collect::<HashMap<_, _>>();
+        for request in requests {
+            request.labels = request
+                .label_ids
+                .iter()
+                .filter_map(|id| labels.get(id).cloned())
+                .collect();
+        }
+        Ok(())
     }
 
     /// Read a request (with account names) on any executor, including the
@@ -91,7 +115,7 @@ impl Store {
                     tr.amount_minor, tr.name, tr.note, tr.requested_date,
                     tr.sender_member_id, tr.recipient_member_id, tr.status,
                     tr.source_batch_id, tr.original_transfer_id, tr.created_at,
-                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id
+                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id, tr.labels_json
              FROM transfer_requests tr
              JOIN accounts src ON src.id = tr.source_account_id
              JOIN accounts dst ON dst.id = tr.destination_account_id
@@ -118,7 +142,7 @@ impl Store {
                     tr.amount_minor, tr.name, tr.note, tr.requested_date,
                     tr.sender_member_id, tr.recipient_member_id, tr.status,
                     tr.source_batch_id, tr.original_transfer_id, tr.created_at,
-                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id
+                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id, tr.labels_json
              FROM transfer_requests tr
              JOIN accounts src ON src.id = tr.source_account_id
              JOIN accounts dst ON dst.id = tr.destination_account_id
@@ -179,13 +203,16 @@ impl Store {
             }
         }
 
+        let label_ids = Store::validate_label_ids(&mut *executor, input.labels).await?;
+        let labels_json = serde_json::to_string(&label_ids)
+            .map_err(|error| AppError::BadRequest(error.to_string()))?;
         let created_at = Utc::now().to_rfc3339();
         let id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO transfer_requests
                 (source_account_id, destination_account_id, amount_minor, name, note,
                  requested_date, sender_member_id, recipient_member_id, status,
-                 source_batch_id, original_transfer_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                 source_batch_id, original_transfer_id, created_at, labels_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
              RETURNING id",
         )
         .bind(input.source_account_id)
@@ -199,6 +226,7 @@ impl Store {
         .bind(input.source_batch_id)
         .bind(input.original_transfer_id)
         .bind(&created_at)
+        .bind(labels_json)
         .fetch_one(&mut *executor)
         .await?;
         Ok(id)
@@ -220,7 +248,7 @@ impl Store {
                     tr.amount_minor, tr.name, tr.note, tr.requested_date,
                     tr.sender_member_id, tr.recipient_member_id, tr.status,
                     tr.source_batch_id, tr.original_transfer_id, tr.created_at,
-                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id
+                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id, tr.labels_json
              FROM transfer_requests tr
              JOIN accounts src ON src.id = tr.source_account_id
              JOIN accounts dst ON dst.id = tr.destination_account_id
@@ -309,6 +337,8 @@ impl Store {
                     can_reverse: false,
                     already_reversed: false,
                     is_legacy: true,
+                    labels: Vec::new(),
+                    label_ids: Vec::new(),
                 })
             })
             .collect::<AppResult<Vec<_>>>()
@@ -335,6 +365,10 @@ impl Store {
         {
             Self::annotate_reversal_eligibility(request, member_id, &reversed_transfer_ids);
         }
+        self.attach_request_labels(&mut incoming).await?;
+        self.attach_request_labels(&mut outgoing).await?;
+        self.attach_request_labels(&mut legacy_posted_transfers)
+            .await?;
         Ok(TransferRequestsResponse {
             incoming_count: incoming
                 .iter()
@@ -356,13 +390,13 @@ impl Store {
         member_id: i64,
         id: i64,
     ) -> AppResult<TransferRequestRecord> {
-        sqlx::query(
+        let mut request = sqlx::query(
             "SELECT tr.id, tr.source_account_id, src.name AS source_account_name,
                     tr.destination_account_id, dst.name AS destination_account_name,
                     tr.amount_minor, tr.name, tr.note, tr.requested_date,
                     tr.sender_member_id, tr.recipient_member_id, tr.status,
                     tr.source_batch_id, tr.original_transfer_id, tr.created_at,
-                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id
+                    tr.decided_at, tr.decided_by_member_id, tr.posted_transfer_id, tr.labels_json
              FROM transfer_requests tr
              JOIN accounts src ON src.id = tr.source_account_id
              JOIN accounts dst ON dst.id = tr.destination_account_id
@@ -375,7 +409,10 @@ impl Store {
         .await?
         .map(|row| Self::record_from_row(&row))
         .transpose()?
-        .ok_or_else(|| AppError::NotFound(format!("transfer request {id} was not found")))
+        .ok_or_else(|| AppError::NotFound(format!("transfer request {id} was not found")))?;
+        self.attach_request_labels(std::slice::from_mut(&mut request))
+            .await?;
+        Ok(request)
     }
 
     /// Approve, decline, or cancel a pending request. The whole read/validate/
@@ -462,8 +499,10 @@ impl Store {
                         note: Some(pending.note.clone()),
                         reconciled: false,
                         occurred_at: Some(format!("{}T12:00:00", pending.requested_date)),
-                        labels: None,
+                        labels: Some(pending.label_ids.clone()),
                     },
+                    Some(member_id),
+                    pending.source_batch_id.as_deref(),
                 )
                 .await?,
             )
@@ -491,8 +530,9 @@ impl Store {
         }
         transaction.commit().await?;
 
+        let request = self.request_detail(member_id, id).await?;
         Ok(DecisionResponse {
-            request: Self::request_row(&self.pool, id).await?,
+            request,
             posted_transfer_id,
         })
     }
@@ -584,6 +624,7 @@ impl Store {
                 recipient_member_id,
                 source_batch_id: None,
                 original_transfer_id: Some(transfer_id),
+                labels: None,
             },
         )
         .await?;

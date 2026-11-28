@@ -1281,6 +1281,8 @@ impl Store {
                     due_day: new_row.due_day,
                 },
                 Some(member_id),
+                Some(member_id),
+                Some(save_key.as_str()),
             )
             .await?;
             proposed_ids.insert(new_row.row_id.clone(), account.id);
@@ -1384,6 +1386,8 @@ impl Store {
                             occurred_at: Some(occurred_at),
                             labels: None,
                         },
+                        Some(member_id),
+                        Some(save_key.as_str()),
                     )
                     .await?;
                     entry_ids.push(id);
@@ -1423,6 +1427,8 @@ impl Store {
                                 occurred_at: Some(occurred_at),
                                 labels: None,
                             },
+                            Some(member_id),
+                            Some(save_key.as_str()),
                         )
                         .await?;
                         transfer_ids.push(id);
@@ -1453,6 +1459,7 @@ impl Store {
                                 recipient_member_id: recipient,
                                 source_batch_id: Some(save_key.clone()),
                                 original_transfer_id: None,
+                                labels: None,
                             },
                         )
                         .await?;

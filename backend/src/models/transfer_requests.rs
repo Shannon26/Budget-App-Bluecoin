@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::Label;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestStatus {
@@ -44,6 +46,9 @@ pub struct TransferRequestRecord {
     pub can_reverse: bool,
     pub already_reversed: bool,
     pub is_legacy: bool,
+    pub labels: Vec<Label>,
+    #[serde(skip)]
+    pub label_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +63,7 @@ pub struct NewTransferRequest {
     pub recipient_member_id: i64,
     pub source_batch_id: Option<String>,
     pub original_transfer_id: Option<i64>,
+    pub labels: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Serialize)]

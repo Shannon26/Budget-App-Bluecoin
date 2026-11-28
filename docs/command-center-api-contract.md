@@ -84,7 +84,7 @@ TransferRequestRecord { id, source_account_id, source_account_name, destination_
   destination_account_name, amount_minor, name, note, requested_date, sender_member_id,
   recipient_member_id, status, source_batch_id?, original_transfer_id?, created_at,
   decided_at?, decided_by_member_id?, posted_transfer_id?,
-  can_reverse, already_reversed, is_legacy }
+  can_reverse, already_reversed, is_legacy, labels: Label[] }
 TransferRequestsResponse { incoming, outgoing, incoming_count, outgoing_count,
                            legacy_posted_transfers }
 DecisionResponse { request, posted_transfer_id?: number }
@@ -101,7 +101,8 @@ StateResponse { current_member: Member, household_enabled: boolean,
                 pending_incoming_requests: number, accounts, account_types, totals,
                 categories, category_totals, saved_filters, labels, entries }
 AccountWithBalance { ...Account, balance_minor, owner_member_id: number | null, can_write }
-LedgerEntry { ...ledger fields, can_write, is_cross_member }
+LedgerEntry { ...ledger fields, can_write, is_cross_member,
+              saved_by_member_id?, saved_by_member_name?, source_batch_id? }
 HouseholdAccountView { owner: Member, accounts: HouseholdAccount[], read_only: boolean }
 HouseholdAccount { id, name, account_type, currency, opening_balance_minor, balance_minor,
                    owner_member_id?, can_write }
@@ -116,7 +117,8 @@ AssignmentProposals/Confirmations { proposals|assignments: {account_id, owner_me
 | Method | Path | Response |
 | --- | --- | --- |
 | GET | `/health` | `Health` (unauthenticated runtime discovery) |
-| GET | `/state` | `StateResponse` |
+| GET | `/state` | `StateResponse` (saved filters are current-member only) |
+| GET | `/ledger?batch_id=` | `LedgerPage` filtered to a durable source batch |
 | GET | `/draft` | `Draft` |
 | GET | `/assistant/usage` | `AssistantUsageSummary` (resolved member only; read-only) |
 | POST | `/draft/prompt` | `DraftResponse` |

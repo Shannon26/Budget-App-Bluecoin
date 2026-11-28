@@ -330,6 +330,11 @@ export interface LedgerEntry {
   labels: Label[];
   can_write: boolean;
   is_cross_member: boolean;
+  can_reverse?: boolean;
+  already_reversed?: boolean;
+  saved_by_member_id: number | null;
+  saved_by_member_name: string | null;
+  source_batch_id: string | null;
 }
 
 export interface DailyTotal {
@@ -356,6 +361,7 @@ export interface FilterDefinition {
   reconciled?: boolean | null;
   amount_min_minor?: number | null;
   amount_max_minor?: number | null;
+  batch_id?: string | null;
 }
 
 export interface SavedFilter {
@@ -535,6 +541,7 @@ export interface TransferRequestRecord {
   can_reverse: boolean;
   already_reversed: boolean;
   is_legacy: boolean;
+  labels: Label[];
 }
 
 export interface TransferRequestsResponse {

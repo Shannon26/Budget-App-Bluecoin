@@ -78,6 +78,8 @@ impl Store {
     pub(super) async fn write_entry(
         transaction: &mut SqliteConnection,
         request: TransactionRequest,
+        saved_by_member_id: Option<i64>,
+        source_batch_id: Option<&str>,
     ) -> AppResult<i64> {
         Self::validate_amount(request.amount_minor)?;
         let note = Self::clean_note(request.note)?;
@@ -93,8 +95,8 @@ impl Store {
         let label_ids = Store::validate_label_ids(&mut *transaction, request.labels).await?;
         let id = sqlx::query_scalar(
             "INSERT INTO entries
-                (kind, account_id, amount_minor, name, category_id, reconciled, note, occurred_at, created_at, transfer_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                (kind, account_id, amount_minor, name, category_id, reconciled, note, occurred_at, created_at, transfer_id, saved_by_member_id, source_batch_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
              RETURNING id",
         )
         .bind(request.kind.as_str())
@@ -106,15 +108,21 @@ impl Store {
         .bind(note)
         .bind(occurred_at)
         .bind(Utc::now().to_rfc3339())
+        .bind(saved_by_member_id)
+        .bind(source_batch_id)
         .fetch_one(&mut *transaction)
         .await?;
         Store::replace_entry_labels(transaction, id, label_ids).await?;
         Ok(id)
     }
 
-    pub async fn create_transaction(&self, request: TransactionRequest) -> AppResult<i64> {
+    pub async fn create_transaction_attributed(
+        &self,
+        request: TransactionRequest,
+        member_id: i64,
+    ) -> AppResult<i64> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let id = Self::write_entry(&mut transaction, request).await?;
+        let id = Self::write_entry(&mut transaction, request, Some(member_id), None).await?;
         transaction.commit().await?;
         Ok(id)
     }
@@ -161,23 +169,26 @@ impl Store {
         Ok(())
     }
 
-    pub async fn duplicate_transaction(&self, id: i64) -> AppResult<i64> {
+    pub async fn duplicate_transaction(&self, id: i64, member_id: i64) -> AppResult<i64> {
         let entry = self.transaction_detail(id).await?;
-        self.create_transaction(TransactionRequest {
-            kind: if entry.kind == "income" {
-                TransactionKind::Income
-            } else {
-                TransactionKind::Expense
+        self.create_transaction_attributed(
+            TransactionRequest {
+                kind: if entry.kind == "income" {
+                    TransactionKind::Income
+                } else {
+                    TransactionKind::Expense
+                },
+                account_id: entry.account_id,
+                amount_minor: entry.amount_minor,
+                name: entry.name,
+                category_id: entry.category_id,
+                reconciled: entry.reconciled,
+                note: Some(entry.note),
+                occurred_at: Some(entry.occurred_at),
+                labels: Some(entry.labels.into_iter().map(|label| label.id).collect()),
             },
-            account_id: entry.account_id,
-            amount_minor: entry.amount_minor,
-            name: entry.name,
-            category_id: entry.category_id,
-            reconciled: entry.reconciled,
-            note: Some(entry.note),
-            occurred_at: Some(entry.occurred_at),
-            labels: Some(entry.labels.into_iter().map(|label| label.id).collect()),
-        })
+            member_id,
+        )
         .await
     }
 

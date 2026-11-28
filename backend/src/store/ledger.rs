@@ -79,6 +79,10 @@ impl Store {
             builder.push(" AND e.amount_minor <= ");
             builder.push_bind(max);
         }
+        if let Some(batch_id) = &filter.batch_id {
+            builder.push(" AND e.source_batch_id = ");
+            builder.push_bind(batch_id.clone());
+        }
     }
 
     fn apply_transfer_filters(builder: &mut QueryBuilder<Sqlite>, filter: &FilterDefinition) {
@@ -104,6 +108,10 @@ impl Store {
         if let Some(max) = filter.amount_max_minor {
             builder.push(" AND t.amount_minor <= ");
             builder.push_bind(max);
+        }
+        if let Some(batch_id) = &filter.batch_id {
+            builder.push(" AND t.source_batch_id = ");
+            builder.push_bind(batch_id.clone());
         }
     }
 
@@ -183,6 +191,27 @@ impl Store {
                 .await?
                 .into_iter()
                 .collect::<HashMap<_, _>>();
+        let entry_attribution = sqlx::query_as::<_, (i64, Option<i64>, Option<String>)>(
+            "SELECT id, saved_by_member_id, source_batch_id FROM entries",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|(id, member_id, batch_id)| (id, (member_id, batch_id)))
+        .collect::<HashMap<_, _>>();
+        let transfer_attribution = sqlx::query_as::<_, (i64, Option<i64>, Option<String>)>(
+            "SELECT id, saved_by_member_id, source_batch_id FROM transfers",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|(id, member_id, batch_id)| (id, (member_id, batch_id)))
+        .collect::<HashMap<_, _>>();
+        let member_names = sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM members")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect::<HashMap<_, _>>();
         for entry in entries {
             let is_transfer = entry.kind == "transfer"
                 || entry.kind == "transfer_in"
@@ -202,6 +231,16 @@ impl Store {
             } else {
                 source_owner == Some(member_id)
             };
+            let attribution = entry
+                .transfer_id
+                .and_then(|id| transfer_attribution.get(&id))
+                .or_else(|| entry_attribution.get(&entry.id));
+            if let Some((saved_by_member_id, source_batch_id)) = attribution {
+                entry.saved_by_member_id = *saved_by_member_id;
+                entry.saved_by_member_name =
+                    saved_by_member_id.and_then(|id| member_names.get(&id).cloned());
+                entry.source_batch_id = source_batch_id.clone();
+            }
         }
         Ok(())
     }

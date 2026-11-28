@@ -192,7 +192,7 @@ impl Store {
         };
         let categories = self.categories().await?;
         let category_totals = self.category_totals().await?;
-        let saved_filters = self.saved_filters().await?;
+        let saved_filters = self.saved_filters(member_id).await?;
         let labels = self.labels().await?;
         let mut entries = self
             .ledger(FilterDefinition::default(), None, None)

@@ -304,6 +304,7 @@ mod accounts;
 mod aliases;
 mod assistant;
 mod assistant_usage;
+mod attribution;
 mod budgets;
 mod categories;
 mod command_center;

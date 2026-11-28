@@ -12,7 +12,7 @@ pub(crate) async fn list_saved_filters(
     member: MemberId,
 ) -> AppResult<Json<Vec<SavedFilter>>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.saved_filters().await?))
+    Ok(Json(state.store.saved_filters(member.0).await?))
 }
 
 pub(crate) async fn create_saved_filter(
@@ -23,7 +23,7 @@ pub(crate) async fn create_saved_filter(
     ensure_household_member(&state, member).await?;
     Ok((
         StatusCode::CREATED,
-        Json(state.store.create_saved_filter(request).await?),
+        Json(state.store.create_saved_filter(member.0, request).await?),
     ))
 }
 
@@ -34,7 +34,12 @@ pub(crate) async fn update_saved_filter(
     Json(request): Json<SavedFilterRequest>,
 ) -> AppResult<Json<SavedFilter>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(state.store.update_saved_filter(id, request).await?))
+    Ok(Json(
+        state
+            .store
+            .update_saved_filter(member.0, id, request)
+            .await?,
+    ))
 }
 
 pub(crate) async fn delete_saved_filter(
@@ -43,6 +48,6 @@ pub(crate) async fn delete_saved_filter(
     Path(id): Path<i64>,
 ) -> AppResult<Json<serde_json::Value>> {
     ensure_household_member(&state, member).await?;
-    state.store.delete_saved_filter(id).await?;
+    state.store.delete_saved_filter(member.0, id).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

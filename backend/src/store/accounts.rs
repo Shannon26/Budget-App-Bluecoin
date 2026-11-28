@@ -139,6 +139,8 @@ impl Store {
         executor: E,
         request: CreateAccountRequest,
         owner_member_id: Option<i64>,
+        saved_by_member_id: Option<i64>,
+        source_batch_id: Option<&str>,
     ) -> AppResult<Account>
     where
         E: Executor<'e, Database = Sqlite>,
@@ -148,8 +150,9 @@ impl Store {
             "INSERT INTO accounts
                 (name, currency, opening_balance_minor, created_at, account_type, note,
                  opening_date, hide_from_selection, hide_from_reports,
-                 credit_limit_minor, cutoff_day, due_day, owner_member_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 credit_limit_minor, cutoff_day, due_day, owner_member_id,
+                 saved_by_member_id, source_batch_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING id, name, currency, opening_balance_minor, created_at, account_type,
                        note, opening_date, hide_from_selection, hide_from_reports,
                        credit_limit_minor, cutoff_day, due_day",
@@ -167,6 +170,8 @@ impl Store {
         .bind(prepared.cutoff_day)
         .bind(prepared.due_day)
         .bind(owner_member_id)
+        .bind(saved_by_member_id)
+        .bind(source_batch_id)
         .fetch_one(executor)
         .await
         .map_err(AppError::from)
@@ -174,7 +179,7 @@ impl Store {
 
     #[allow(dead_code)]
     pub async fn create_account(&self, request: CreateAccountRequest) -> AppResult<Account> {
-        Self::insert_account(&self.pool, request, None).await
+        Self::insert_account(&self.pool, request, None, None, None).await
     }
 
     pub async fn create_account_owned(
@@ -182,7 +187,14 @@ impl Store {
         request: CreateAccountRequest,
         owner_member_id: i64,
     ) -> AppResult<Account> {
-        Self::insert_account(&self.pool, request, Some(owner_member_id)).await
+        Self::insert_account(
+            &self.pool,
+            request,
+            Some(owner_member_id),
+            Some(owner_member_id),
+            None,
+        )
+        .await
     }
 
     pub async fn update_account(

@@ -22,7 +22,12 @@ pub(crate) async fn create_transfer(
         .await?;
     Ok((
         StatusCode::CREATED,
-        Json(state.store.create_transfer(request).await?),
+        Json(
+            state
+                .store
+                .create_transfer_attributed(request, member.0)
+                .await?,
+        ),
     ))
 }
 
@@ -76,7 +81,7 @@ pub(crate) async fn duplicate_transfer(
         .store
         .ensure_transfer_write(state.identity.household_enabled, member.0, id)
         .await?;
-    let id = state.store.duplicate_transfer(id).await?;
+    let id = state.store.duplicate_transfer(id, member.0).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
 }
 

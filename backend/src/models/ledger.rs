@@ -22,6 +22,9 @@ pub struct LedgerEntry {
     pub labels: Vec<super::Label>,
     pub can_write: bool,
     pub is_cross_member: bool,
+    pub saved_by_member_id: Option<i64>,
+    pub saved_by_member_name: Option<String>,
+    pub source_batch_id: Option<String>,
 }
 
 impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
@@ -45,6 +48,9 @@ impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
             labels: Vec::new(),
             can_write: false,
             is_cross_member: false,
+            saved_by_member_id: None,
+            saved_by_member_name: None,
+            source_batch_id: None,
         })
     }
 }
@@ -96,6 +102,8 @@ pub struct LedgerPageQuery {
     #[serde(default)]
     pub amount_max_minor: Option<i64>,
     #[serde(default)]
+    pub batch_id: Option<String>,
+    #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -113,6 +121,7 @@ impl LedgerPageQuery {
             reconciled: self.reconciled,
             amount_min_minor: self.amount_min_minor,
             amount_max_minor: self.amount_max_minor,
+            batch_id: self.batch_id,
         }
     }
 }
