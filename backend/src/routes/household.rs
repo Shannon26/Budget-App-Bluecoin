@@ -1,10 +1,12 @@
 use axum::extract::{Query, State};
+use axum::http::request::Parts;
 use axum::Json;
 use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::error::AppResult;
 use crate::models::*;
+use crate::routes::ensure_household_member;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AccountsQuery {
@@ -13,13 +15,11 @@ pub(crate) struct AccountsQuery {
 
 pub(crate) async fn list_members(
     State(state): State<AppState>,
-    member: MemberId,
+    parts: Parts,
 ) -> AppResult<Json<Vec<Member>>> {
-    if state.identity.household_enabled && !state.store.member_exists(member.0).await? {
-        return Err(crate::error::AppError::Unauthorized(
-            "viewer is not a household member".to_string(),
-        ));
-    }
+    // Profile discovery is intentionally token-only: a clean browser does not
+    // have a member id yet. The shared token never grants data access by itself.
+    state.identity.validate_shared_token(&parts)?;
     Ok(Json(state.store.members().await?))
 }
 
@@ -28,6 +28,7 @@ pub(crate) async fn accounts_view(
     member: MemberId,
     Query(query): Query<AccountsQuery>,
 ) -> AppResult<Json<HouseholdAccountView>> {
+    ensure_household_member(&state, member).await?;
     let target = query.member_id.unwrap_or(member.0);
     Ok(Json(
         state
@@ -54,10 +55,15 @@ pub(crate) async fn propose_assignments(
     member: MemberId,
     Json(request): Json<AssignmentProposals>,
 ) -> AppResult<Json<AssignmentView>> {
+    ensure_household_member(&state, member).await?;
     Ok(Json(
         state
             .store
-            .propose_assignments(member.0, request.proposals)
+            .propose_assignments(
+                member.0,
+                request.proposals,
+                state.identity.household_enabled,
+            )
             .await?,
     ))
 }
@@ -67,6 +73,7 @@ pub(crate) async fn confirm_assignments(
     member: MemberId,
     Json(request): Json<AssignmentConfirmations>,
 ) -> AppResult<Json<OkResponse>> {
+    ensure_household_member(&state, member).await?;
     state
         .store
         .confirm_assignments(member.0, request.assignments)

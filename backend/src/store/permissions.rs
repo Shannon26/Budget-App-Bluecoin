@@ -4,12 +4,15 @@ use crate::error::{AppError, AppResult};
 
 use super::Store;
 
+pub(super) fn account_can_write(owner: Option<i64>, enforce: bool, member_id: i64) -> bool {
+    !enforce || owner == Some(member_id)
+}
+
 fn check_owner(owner: Option<i64>, enforce: bool, member_id: i64) -> AppResult<()> {
-    if !enforce {
+    if account_can_write(owner, enforce, member_id) {
         return Ok(());
     }
     match owner {
-        Some(owner) if owner == member_id => Ok(()),
         Some(_) => Err(AppError::Conflict(
             "this account belongs to another household member".to_string(),
         )),

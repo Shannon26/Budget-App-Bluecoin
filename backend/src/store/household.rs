@@ -158,6 +158,7 @@ impl Store {
         &self,
         viewer: i64,
         proposals: Vec<AssignmentProposal>,
+        enforce: bool,
     ) -> AppResult<AssignmentView> {
         if !self.is_designated_member(viewer).await? {
             return Err(AppError::Conflict(
@@ -166,6 +167,20 @@ impl Store {
         }
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for proposal in &proposals {
+            let owner: Option<Option<i64>> =
+                sqlx::query_scalar("SELECT owner_member_id FROM accounts WHERE id = ?")
+                    .bind(proposal.account_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            let owner = owner.ok_or_else(|| {
+                AppError::NotFound(format!("account {} was not found", proposal.account_id))
+            })?;
+            if owner.is_some() {
+                return Err(AppError::Conflict(format!(
+                    "account {} already has a confirmed owner",
+                    proposal.account_id
+                )));
+            }
             if !self
                 .member_exists_in(&mut *transaction, proposal.owner_member_id)
                 .await?
@@ -190,7 +205,7 @@ impl Store {
             .await?;
         }
         transaction.commit().await?;
-        self.assignments(viewer, false).await
+        self.assignments(viewer, enforce).await
     }
 
     pub async fn confirm_assignments(

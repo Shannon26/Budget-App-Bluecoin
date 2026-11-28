@@ -52,7 +52,12 @@ pub(crate) async fn transaction_detail(
             "household membership is required".to_string(),
         ));
     }
-    Ok(Json(state.store.transaction_detail(id).await?))
+    let mut entries = vec![state.store.transaction_detail(id).await?];
+    state
+        .store
+        .annotate_ledger_entries(&mut entries, member.0, state.identity.household_enabled)
+        .await?;
+    Ok(Json(entries.remove(0)))
 }
 
 pub(crate) async fn duplicate_transaction(

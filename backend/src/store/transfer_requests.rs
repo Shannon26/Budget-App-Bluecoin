@@ -230,6 +230,18 @@ impl Store {
         rows.iter().map(Self::record_from_row).collect()
     }
 
+    pub async fn pending_incoming_count(&self, member_id: i64) -> AppResult<usize> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM transfer_requests
+             WHERE recipient_member_id = ? AND status = 'pending'",
+        )
+        .bind(member_id)
+        .fetch_one(&self.pool)
+        .await?;
+        usize::try_from(count)
+            .map_err(|_| AppError::Conflict("pending request count is too large".to_string()))
+    }
+
     /// Incoming and outgoing requests for a member, newest first.
     pub async fn list_requests(&self, member_id: i64) -> AppResult<TransferRequestsResponse> {
         let incoming = self.requests_for(member_id, true).await?;

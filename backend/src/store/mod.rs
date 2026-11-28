@@ -96,7 +96,15 @@ impl Store {
         .ok_or_else(|| AppError::NotFound(format!("account {account_id} was not found")))
     }
 
-    pub async fn state(&self) -> AppResult<StateResponse> {
+    pub async fn state(&self, member_id: i64, enforce: bool) -> AppResult<StateResponse> {
+        let current_member = self.member(member_id).await?;
+        let pending_incoming_requests = self.pending_incoming_count(member_id).await?;
+        let account_owners =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect::<HashMap<_, _>>();
         let account_rows = sqlx::query_as::<_, Account>(
             "SELECT id, name, currency, opening_balance_minor, created_at, account_type,
                     note, opening_date, hide_from_selection, hide_from_reports,
@@ -161,6 +169,12 @@ impl Store {
                     credit_limit_minor: account.credit_limit_minor,
                     cutoff_day: account.cutoff_day,
                     due_day: account.due_day,
+                    owner_member_id: account_owners.get(&account.id).copied().flatten(),
+                    can_write: permissions::account_can_write(
+                        account_owners.get(&account.id).copied().flatten(),
+                        enforce,
+                        member_id,
+                    ),
                 })
             })
             .collect::<AppResult<Vec<_>>>()?;
@@ -180,12 +194,17 @@ impl Store {
         let category_totals = self.category_totals().await?;
         let saved_filters = self.saved_filters().await?;
         let labels = self.labels().await?;
-        let entries = self
+        let mut entries = self
             .ledger(FilterDefinition::default(), None, None)
             .await?
             .entries;
+        self.annotate_ledger_entries(&mut entries, member_id, enforce)
+            .await?;
 
         Ok(StateResponse {
+            current_member,
+            household_enabled: enforce,
+            pending_incoming_requests,
             accounts,
             account_types: ACCOUNT_TYPES.to_vec(),
             totals,

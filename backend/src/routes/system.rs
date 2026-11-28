@@ -4,18 +4,22 @@ use crate::models::*;
 use axum::extract::State;
 use axum::Json;
 
-pub(crate) async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "ok" }))
+pub(crate) async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "household_enabled": state.identity.household_enabled
+    }))
 }
 
 pub(crate) async fn get_state(
     State(state): State<AppState>,
     member: MemberId,
 ) -> AppResult<Json<StateResponse>> {
-    if state.identity.household_enabled && !state.store.member_exists(member.0).await? {
-        return Err(crate::error::AppError::Unauthorized(
-            "household membership is required".to_string(),
-        ));
-    }
-    Ok(Json(state.store.state().await?))
+    crate::routes::ensure_household_member(&state, member).await?;
+    Ok(Json(
+        state
+            .store
+            .state(member.0, state.identity.household_enabled)
+            .await?,
+    ))
 }

@@ -16,6 +16,12 @@ impl FromRequestParts<AppState> for MemberId {
     type Rejection = crate::error::AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        state.identity.resolve_member(parts)
+        let member = state.identity.resolve_member(parts)?;
+        if state.identity.household_enabled && !state.store.member_exists(member.0).await? {
+            return Err(crate::error::AppError::Unauthorized(
+                "household membership is required".to_string(),
+            ));
+        }
+        Ok(member)
     }
 }

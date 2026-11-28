@@ -3,7 +3,7 @@ use crate::date::date_only;
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use sqlx::{QueryBuilder, Sqlite};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 impl Store {
     fn apply_search_filter(
@@ -169,6 +169,41 @@ impl Store {
             total_count,
             next_offset,
         })
+    }
+
+    pub(crate) async fn annotate_ledger_entries(
+        &self,
+        entries: &mut [LedgerEntry],
+        member_id: i64,
+        enforce: bool,
+    ) -> AppResult<()> {
+        let owners =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, owner_member_id FROM accounts")
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect::<HashMap<_, _>>();
+        for entry in entries {
+            let is_transfer = entry.kind == "transfer"
+                || entry.kind == "transfer_in"
+                || entry.kind == "transfer_out";
+            let source_owner = owners.get(&entry.account_id).copied().flatten();
+            let destination_owner = entry
+                .counterpart_account_id
+                .and_then(|id| owners.get(&id).copied().flatten());
+            entry.is_cross_member = is_transfer
+                && source_owner.is_some()
+                && destination_owner.is_some()
+                && source_owner != destination_owner;
+            entry.can_write = if !enforce {
+                true
+            } else if is_transfer {
+                source_owner == Some(member_id) && destination_owner == Some(member_id)
+            } else {
+                source_owner == Some(member_id)
+            };
+        }
+        Ok(())
     }
 
     pub async fn ledger_entries(&self, filter: FilterDefinition) -> AppResult<Vec<LedgerEntry>> {

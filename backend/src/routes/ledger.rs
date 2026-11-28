@@ -2,20 +2,12 @@ use crate::app::AppState;
 use crate::csv;
 use crate::error::AppResult;
 use crate::models::*;
+use crate::routes::ensure_household_member;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-
-async fn ensure_household_member(state: &AppState, member: MemberId) -> AppResult<()> {
-    if state.identity.household_enabled && !state.store.member_exists(member.0).await? {
-        return Err(crate::error::AppError::Unauthorized(
-            "household membership is required".to_string(),
-        ));
-    }
-    Ok(())
-}
 
 pub(crate) async fn ledger(
     State(state): State<AppState>,
@@ -25,12 +17,19 @@ pub(crate) async fn ledger(
     ensure_household_member(&state, member).await?;
     let limit = page.limit;
     let offset = page.offset;
-    Ok(Json(
-        state
-            .store
-            .ledger(page.into_filter(), limit, offset)
-            .await?,
-    ))
+    let mut result = state
+        .store
+        .ledger(page.into_filter(), limit, offset)
+        .await?;
+    state
+        .store
+        .annotate_ledger_entries(
+            &mut result.entries,
+            member.0,
+            state.identity.household_enabled,
+        )
+        .await?;
+    Ok(Json(result))
 }
 
 pub(crate) async fn invalid_date_expenses(
@@ -39,12 +38,19 @@ pub(crate) async fn invalid_date_expenses(
     Query(page): Query<LedgerPaginationQuery>,
 ) -> AppResult<Json<LedgerPage>> {
     ensure_household_member(&state, member).await?;
-    Ok(Json(
-        state
-            .store
-            .invalid_date_expenses(page.limit, page.offset)
-            .await?,
-    ))
+    let mut result = state
+        .store
+        .invalid_date_expenses(page.limit, page.offset)
+        .await?;
+    state
+        .store
+        .annotate_ledger_entries(
+            &mut result.entries,
+            member.0,
+            state.identity.household_enabled,
+        )
+        .await?;
+    Ok(Json(result))
 }
 
 pub(crate) async fn export_ledger(

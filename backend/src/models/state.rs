@@ -1,5 +1,5 @@
 use super::{
-    AccountTypeDefinition, AccountWithBalance, Category, CategoryTotal, Label, LedgerEntry,
+    AccountTypeDefinition, AccountWithBalance, Category, CategoryTotal, Label, LedgerEntry, Member,
     SavedFilter,
 };
 use serde::Serialize;
@@ -13,6 +13,9 @@ pub struct Totals {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StateResponse {
+    pub current_member: Member,
+    pub household_enabled: bool,
+    pub pending_incoming_requests: usize,
     pub accounts: Vec<AccountWithBalance>,
     pub account_types: Vec<AccountTypeDefinition>,
     pub totals: Totals,

@@ -225,6 +225,8 @@ pub struct AccountWithBalance {
     pub credit_limit_minor: Option<i64>,
     pub cutoff_day: Option<i64>,
     pub due_day: Option<i64>,
+    pub owner_member_id: Option<i64>,
+    pub can_write: bool,
 }
 
 impl FromRow<'_, SqliteRow> for AccountWithBalance {
@@ -246,6 +248,8 @@ impl FromRow<'_, SqliteRow> for AccountWithBalance {
             balance_minor: row.try_get("balance_minor")?,
             account_group: account_group_for(&account_type).to_string(),
             account_type,
+            owner_member_id: None,
+            can_write: false,
         })
     }
 }
@@ -304,7 +308,7 @@ impl Serialize for AccountWithBalance {
             self.cutoff_day,
             self.due_day,
         );
-        let mut state = serializer.serialize_struct("AccountWithBalance", 15)?;
+        let mut state = serializer.serialize_struct("AccountWithBalance", 17)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("name", &self.name)?;
         state.serialize_field("currency", &self.currency)?;
@@ -320,6 +324,8 @@ impl Serialize for AccountWithBalance {
         state.serialize_field("credit_limit_minor", &credit_limit_minor)?;
         state.serialize_field("cutoff_day", &cutoff_day)?;
         state.serialize_field("due_day", &due_day)?;
+        state.serialize_field("owner_member_id", &self.owner_member_id)?;
+        state.serialize_field("can_write", &self.can_write)?;
         state.end()
     }
 }

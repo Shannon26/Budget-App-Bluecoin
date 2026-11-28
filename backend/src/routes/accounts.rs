@@ -40,12 +40,19 @@ pub(crate) async fn account_history(
     let limit = page.limit;
     let offset = page.offset;
     let filter = page.into_filter();
-    Ok(Json(
-        state
-            .store
-            .account_history(account_id, filter, limit, offset)
-            .await?,
-    ))
+    let mut result = state
+        .store
+        .account_history(account_id, filter, limit, offset)
+        .await?;
+    state
+        .store
+        .annotate_ledger_entries(
+            &mut result.entries,
+            member.0,
+            state.identity.household_enabled,
+        )
+        .await?;
+    Ok(Json(result))
 }
 
 pub(crate) async fn update_account(

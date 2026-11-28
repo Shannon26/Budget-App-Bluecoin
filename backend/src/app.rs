@@ -59,9 +59,9 @@ impl IdentityConfig {
         }
     }
 
-    pub(crate) fn resolve_member(&self, parts: &Parts) -> AppResult<MemberId> {
+    pub(crate) fn validate_shared_token(&self, parts: &Parts) -> AppResult<()> {
         if !self.household_enabled {
-            return Ok(MemberId(self.default_member_id));
+            return Ok(());
         }
         let expected = self.shared_token.as_deref().ok_or_else(|| {
             AppError::Unauthorized("household access is not configured".to_string())
@@ -76,6 +76,14 @@ impl IdentityConfig {
                 "a valid member token is required".to_string(),
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_member(&self, parts: &Parts) -> AppResult<MemberId> {
+        if !self.household_enabled {
+            return Ok(MemberId(self.default_member_id));
+        }
+        self.validate_shared_token(parts)?;
         let raw = parts
             .headers
             .get("x-paisa-member")

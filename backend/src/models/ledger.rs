@@ -20,6 +20,8 @@ pub struct LedgerEntry {
     pub reconciled: bool,
     pub transfer_id: Option<i64>,
     pub labels: Vec<super::Label>,
+    pub can_write: bool,
+    pub is_cross_member: bool,
 }
 
 impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
@@ -41,6 +43,8 @@ impl FromRow<'_, sqlx::sqlite::SqliteRow> for LedgerEntry {
             reconciled: row.try_get("reconciled")?,
             transfer_id: row.try_get("transfer_id")?,
             labels: Vec::new(),
+            can_write: false,
+            is_cross_member: false,
         })
     }
 }
