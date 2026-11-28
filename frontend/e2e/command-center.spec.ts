@@ -224,7 +224,9 @@ test("a failed prompt keeps the text and manual save still works", async ({
   const prompt = "Yesterday I paid ₹240 for lunch from HDFC";
   await page.getByTestId("cc-composer").fill(prompt);
   await page.getByTestId("cc-prepare").click();
+  await expect(page.locator(".cc-inline-error")).toHaveCount(1);
   await expect(page.locator(".cc-inline-error")).toContainText("assistant offline");
+  await expect(page.locator(".message-error")).toHaveCount(0);
   await expect(page.getByTestId("cc-composer")).toHaveValue(prompt);
 
   await page.getByTestId("cc-add-manually").click();

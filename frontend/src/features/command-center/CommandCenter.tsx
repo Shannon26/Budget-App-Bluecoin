@@ -59,6 +59,12 @@ export default function CommandCenter({
 }: CommandCenterProps) {
   const { currentMember, pendingIncomingRequests } = useMemberContext();
   const memberId = currentMember?.id ?? 0;
+  const onChildMessage = useCallback(
+    (message: string, isError = false) => {
+      if (!isError) onMessage(message);
+    },
+    [onMessage],
+  );
   const [draft, setDraft] = useState<Draft>(() => emptyDraft(memberId));
   const [loadingDraft, setLoadingDraft] = useState(true);
   const [draftUnavailable, setDraftUnavailable] = useState(false);
@@ -154,7 +160,6 @@ export default function CommandCenter({
       } catch (reason) {
         const message = reasonText(reason, "Could not prepare that prompt");
         setError(message);
-        onMessage(message, true);
         return false;
       } finally {
         setBusy(false);
@@ -180,7 +185,6 @@ export default function CommandCenter({
           // Keep the row in view so the member can still work through a failed API.
           const message = reasonText(reason, "Could not add the row");
           setError(message);
-          onMessage(message, true);
           applyDraft({ ...draft, rows: [...draft.rows, newRow] });
         }
         onScreen("review");
@@ -201,7 +205,6 @@ export default function CommandCenter({
       } catch (reason) {
         const message = reasonText(reason, "Could not assign the account");
         setError(message);
-        onMessage(message, true);
         return false;
       } finally {
         setBusy(false);
@@ -220,7 +223,6 @@ export default function CommandCenter({
       } catch (reason) {
         const message = reasonText(reason, "Could not save that row");
         setError(message);
-        onMessage(message, true);
         return false;
       } finally {
         setBusy(false);
@@ -238,7 +240,6 @@ export default function CommandCenter({
         } catch (reason) {
           const message = reasonText(reason, "Could not remove that row");
           setError(message);
-          onMessage(message, true);
           applyDraft({ ...draft, rows: draft.rows.filter((row) => row.row_id !== rowId) });
         }
       })();
@@ -267,7 +268,6 @@ export default function CommandCenter({
       } catch (reason) {
         const message = reasonText(reason, "Could not save the draft");
         setError(message);
-        onMessage(message, true);
       } finally {
         setBusy(false);
       }
@@ -282,7 +282,7 @@ export default function CommandCenter({
         await api.discardDraft();
         onMessage("Draft discarded.");
       } catch (reason) {
-        onMessage(reasonText(reason, "Could not discard the draft"), true);
+        setError(reasonText(reason, "Could not discard the draft"));
       }
       setDraft(emptyDraft(memberId));
       setComposer("");
@@ -349,7 +349,7 @@ export default function CommandCenter({
     return (
       <TransferReview
         onBack={() => onScreen("command-center")}
-        onMessage={onMessage}
+        onMessage={onChildMessage}
         onChanged={() => {
           void loadRequestCount();
           return refresh();
@@ -363,7 +363,7 @@ export default function CommandCenter({
       <AccountsView
         accounts={data.accounts}
         onBack={() => onScreen("command-center")}
-        onMessage={onMessage}
+        onMessage={onChildMessage}
         refresh={refresh}
         onAccountHistory={onOpenAccountHistory}
       />
