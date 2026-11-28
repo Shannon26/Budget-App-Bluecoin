@@ -437,14 +437,14 @@ Restart with the startup command above.
 
 ## Verified result
 
-Command Center verification: Rust fmt/check, **108 Rust tests** (including household isolation,
-atomic batch rollback/retry, transfer approval/reversal, and assistant stub/allowlist suites),
-**21 frontend unit tests**, the production build, and `npm audit` (0 vulnerabilities) pass. The
-four new `command-center` browser tests pass against the disposable SQLite runner. With the suite
-serialized on its single shared database, the current tree is **34 passed / 10 failed** and the
-untouched baseline is **30 passed / 10 failed**: the same ten legacy failures (shared-database
-ordering and strict selector behavior in this environment), with no new regressions from Command
-Center.
+P3.1 local verification on 2026-11-29: Rust fmt/check, **141 Rust tests**, **24 frontend unit
+tests**, the production build, **48/48 isolated single-member Playwright tests**, and **12/12
+isolated household Playwright tests** pass. The browser guard reports zero unexpected API
+4xx/5xx responses; deliberately exercised error paths are explicitly allowlisted. Each single-member
+spec and each household test starts against its own disposable SQLite database, with no production
+reset endpoint. The former shared-database ordering failures are eliminated rather than accepted.
+Live OpenRouter and real Android keyboard/dictation checks remain unverified because their external
+prerequisites are absent; see [`docs/command-center-profile-acceptance.md`](docs/command-center-profile-acceptance.md).
 
 Historical baseline verified on 2026-11-26:
 

@@ -57,6 +57,8 @@ All product, architecture, and edge-case branches were confirmed before implemen
 ## 3. Current Implementation Audit
 
 ### Verification Basis
+> The counts and audit-table statuses below are the historical 2026-11-28 baseline, not the final acceptance result. The line-referenced final matrix is in [command-center-profile-acceptance.md](command-center-profile-acceptance.md).
+
 - **Automated unit/integration tests run in this session**: `cargo test --locked` (**118 passed, 0 failed**) and `npm test` (**22 passed, 0 failed** across `accountClassification.test.ts`, `money.test.ts`, `draft.test.ts`).
 - **Live running app verification**: Inspected in headless Chromium against disposable SQLite DBs in both **default mode** (`PAISA_ASSISTANT_MODE=stub`, `1280×800` desktop and `390×844` mobile) and **household mode** (`PAISA_HOUSEHOLD_ENABLED=true`, `PAISA_MEMBER_TOKEN=audit-token`, `VITE_PAISA_HOUSEHOLD_ENABLED=true`, `VITE_PAISA_MEMBER_TOKEN=audit-token`, `PAISA_ASSISTANT_MODE=stub`, testing unauthenticated load + Member 1 and Member 2 contexts).
 
@@ -224,3 +226,12 @@ All product, architecture, and edge-case branches were confirmed before implemen
 - **Dependencies**: Phases 0–2.
 - **Acceptance criteria**:
   - `cargo test --locked`, `npm test`, `npm run build`, and isolated Playwright E2E suites pass 100% with zero unexpected `4xx`/`5xx` responses; live OpenRouter smoke test and mobile soft-keyboard check pass and are recorded.
+
+---
+
+## 5. Final P3.1 Acceptance Matrix
+
+See [command-center-profile-acceptance.md](command-center-profile-acceptance.md) for the
+line-referenced behavior/check/commit matrix, exact final commands, evidence corrections, and the
+two external gates that remain unverified. Baseline numeric item assignments are intentionally not
+renumbered or inferred in that matrix.

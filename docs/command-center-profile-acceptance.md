@@ -1,0 +1,105 @@
+# Paisa Command Center — Final P3.1 Acceptance Matrix
+
+**Acceptance date:** 2026-11-29
+**Implementation/test commits through:** `ae546375d9caa256873bdee86b3a30aa6f2afe20`
+**Audit source:** [`command-center-profile-audit.md`](command-center-profile-audit.md)
+
+This matrix uses the audit's section names and original baseline line numbers. It does not infer,
+renumber, or reassign the baseline numeric items.
+
+## Evidence corrections made during P3.1
+
+- The audit's 118 Rust / 22 frontend counts and audit-table statuses are a historical baseline, not
+  final evidence. The README and audit now link here for the accepted result.
+- The former `34 passed / 10 failed` shared-database browser result is no longer accepted. The normal
+  runner now gives every single-member spec a fresh disposable SQLite database, and the household
+  runner gives every test a fresh disposable SQLite database. No production reset endpoint was added.
+- A new browser API guard found a real clean-signin defect: Overview requested household member names
+  before a profile was active, causing a silent `401 GET /api/household/members`. Commit `5456e39`
+  gates that request on `currentMember`; the error was fixed rather than allowlisted.
+- Reviewed draft transfers previously saved `labels: None` on both same-owner and pending paths.
+  Commit `5456e39` adds optional draft-row labels, Review label selection, request/transfer label
+  display, and atomic carry-through tests.
+- Stale exact assertions (`Moving…`, broad Reconciled checkbox matching, and exact destination option
+  text) were repaired without weakening the behavior checks.
+- Live OpenRouter and physical/emulated Android keyboard/dictation evidence is not claimed. Both
+  external prerequisites were absent at acceptance time.
+
+## Matrix
+
+| Audit reference | Actionable behavior | Verified behavior / check | Commit(s) | Result |
+| --- | --- | --- | --- | --- |
+| §2 lines 26–28; P0.1 lines 91–97 | Server-resolved identity, household reads, owner-scoped writes, enriched permissions | `tests::household::{single_member_default_identity_comes_from_the_server,writes_are_owner_scoped_and_reads_are_household_scoped,state_exposes_member_permissions_and_pending_counts_for_each_viewer}`; household read-only E2E | `68ff42b` | Verified |
+| P0.2 lines 100–104 | Verified member required on catalogs, budgets, labels, filters, reports and assignments | `tests::household::every_catalog_budget_filter_report_and_assignment_route_requires_a_member` | `68ff42b` | Verified |
+| D1 line 47; P0.3 lines 108–115 | Runtime health discovery, token-first sign-in, profile selection, persisted session, no silent member fallback | `tests::household::runtime_health_and_token_only_discovery_do_not_require_a_member_id`; household clean-browser, expired-session and stale-profile tests | `1cf547e`, `5456e39` | Verified |
+| §2 lines 33–34 | Private drafts/prompts/aliases/usage/preferences; designated-only assignment review | `tests::command_center::prompts_and_discard_are_private_and_scoped_to_one_member`; `tests::aliases::*`; `tests::assistant_usage::household_usage_is_member_scoped_and_read_only`; household switch/reload tests | `247488a`, `63afecd`, `fbd85bb`, `ae54637` | Verified |
+| §2 lines 35–38; P1.1 lines 123–130 | Sender cancel, receiver approve/decline, pending counts, destination-owner reversal, one approved reversal, legacy reversals | Seven `tests::transfer_requests` tests; household pending-count, approval-date, reversal and reopen tests | `85318c3`, `c2130ca`, `5456e39`, `ae54637` | Verified |
+| §2 line 39; D7 line 53; P1.3 lines 154–165 | Accounts in main navigation, My accounts default, explicit read-only other-member view, designated assignment review, history links | `tests::household::{assignment_requires_designated_member_and_is_atomic,assignment_proposals_validate_existence_ownership_and_viewer}`; household Accounts/assignment E2E; single-member clutter E2E | `63afecd` | Verified |
+| Audit table line 68 | Command Center home, pending badge, collapsed histories, Accounts navigation, one error surface | Command Center E2E; household badge tests; `tests::command_center::*`; authoritative error regression | `36d3955`, `63afecd`, `85318c3` | Verified |
+| P1.2 line 134 | Member-private aliases resolve locally, including proposed/receiving-only accounts, and can be cleared | `tests::aliases::{aliases_are_private_normalized_and_role_scoped,proposed_aliases_promote_to_created_accounts_and_resolve_future_rows,household_assistant_context_labels_other_accounts_receiving_only}`; household reload/clear/privacy E2E | `247488a`, `ae54637` | Verified |
+| P1.2 line 135 | Other-member accounts are receiving-only in assistant context | `tests::aliases::household_assistant_context_labels_other_accounts_receiving_only`; assistant allowlist tests | `247488a` | Verified |
+| P1.2 line 137 | Activity kind choices exclude New account; kind changes clear incompatible fields; new-account date remains fixable | `frontend/src/features/command-center/draft.test.ts`; Command Center new-account and draft-transfer browser tests | `ac90f34` | Verified |
+| P1.2 line 138 | Date, same-account, category, proposed-link and account-type validation agrees with Save | `tests::command_center::{invalid_dates_categories_proposed_links_and_same_accounts_block_ready_and_save,unresolved_rows_and_stale_revisions_cannot_save}`; draft validation unit/E2E tests | `ac90f34` | Verified |
+| P1.2 line 139 | Review assignment and source pickers are writable/selectable; destination picker can receive | Backend assignment-permission test; household My-accounts from/to eligibility and Review E2E | `ac90f34`, `ae54637` | Verified |
+| P1.2 line 140 | Cross-member draft rows show Pending approval after save | `tests::command_center::transfer_hints_and_assignment_permissions_match_the_save_path`; combined household batch E2E | `ac90f34`, `ae54637` | Verified |
+| P1.2 line 141 | Follow-up proposal preserves issues on untouched incomplete rows | `tests::assistant::follow_up_preserves_issues_on_untouched_incomplete_rows` | `247488a` | Verified |
+| P1.2 line 142; D5 line 51 | Current balance reconciles backward to opening balance; projected approval balance; no Amount needed; opening date stays null unless set | `tests::command_center::{current_balance_is_reconciled_backwards_to_an_opening_balance,proposed_destinations_card_metadata_and_null_opening_date_survive_batch_save}`; new-account editor E2E | `ac90f34` | Verified |
+| P1.2 line 143 | All account types and card metadata are editable in Review | Command Center new-account editor E2E; proposed/card/null-opening-date backend test | `ac90f34` | Verified |
+| P1.4 line 169; D6 line 52 | Receipt View in Ledger filters by durable batch ID, survives reload, has Back to full ledger; account-only receipts open history | `tests::attribution::standalone_and_batch_writes_persist_saver_and_batch_attribution`; single-member and household filtered/account-only receipt E2E | `ee27d05`, `ae54637` | Verified |
+| P1.4 line 170 | Receipt shows saver and pending-request loading state | Command Center receipt E2E; combined household receipt E2E | `ee27d05`, `ae54637` | Verified |
+| P2.1 line 182; D2 line 48 | Household-default/My-accounts scope on Overview, Ledger and six reports; Budgets stays household-wide | `tests::scoping::{state_ledger_and_reports_scope_values_to_the_selected_member,card_scope_is_enforced_and_budgets_remain_household_wide}`; household distinct report values and Budgets E2E | `fbd85bb`, `ae54637` | Verified |
+| P2.1 line 183 | Owner badges and disabled unowned account editing | Household Overview/read-only E2E; `AccountTypeEditor.can_write` guard | `fbd85bb` | Verified |
+| P2.1 line 184 | Transaction and transfer-source controls are writable-only, including while Overview shows My accounts | Household E2E asserts transaction/from exclude Member A and to retains approval-required Member A in both scopes | `fbd85bb`, `ae54637` | Verified |
+| P2.1 line 185; D6 line 52 | Member-namespaced browser preferences and private saved-filter CRUD | `tests::attribution::saved_filters_are_private_and_cross_member_crud_is_not_found`; household switch/reload preference/filter E2E | `141ca4e`, `fbd85bb`, `ae54637` | Verified |
+| P2.2 line 195; D3 line 49 | Other-member To option is approval-labeled; Reconciled is hidden with helper; Labels remain enabled | Household direct-transfer E2E | `c2130ca` | Verified |
+| P2.2 line 196 | Direct and reviewed-draft cross-member requests persist labels/amount, do not change balances before approval, and approve atomically as unreconciled labeled legs | `tests::transfer_requests::{overview_cross_member_transfer_is_pending_and_approval_applies_labels,reviewed_draft_transfer_labels_apply_to_posted_and_pending_paths}`; direct and combined household E2E | `141ca4e`, `c2130ca`, `5456e39`, `ae54637` | Verified |
+| P2.3 line 204; D6 line 52 | Migration 014 adds saver/batch/filter-owner/request-label fields and Ledger batch filtering | Four `tests::attribution` tests, including legacy migration preservation | `141ca4e` | Verified |
+| P2.3 line 205 | Ledger detail displays Saved by member and batch | Single-member and household filtered-receipt Ledger E2E | `ee27d05`, `fbd85bb` | Verified |
+| P2.3 line 206 | Non-owned/cross-member details hide Edit/Duplicate/Reconcile/Delete; eligible recipient sees Reverse transfer | `tests::scoping::state_ledger_and_reports_scope_values_to_the_selected_member`; household Ledger and TransferReview reversal E2E | `fbd85bb`, `ae54637` | Verified |
+| P2.3 line 207 | EntryEditor account pickers are writable-only | `EntryEditor.tsx` filter plus household read-only/edit E2E | `fbd85bb` | Verified |
+| Audit table lines 69–74 | Review, RowEditor, aliases, atomic receipt, transfer review and Accounts baseline gaps | Mapped in the P1.1–P1.4 and P2 rows above; Rust and isolated browser suites pass | `85318c3`–`ae54637` | Verified |
+| Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites | `68ff42b`–`ae54637` | Mock/local verified; live provider pending below |
+| §2 line 29 | Mobile/desktop parity, accessible keyboard/focus behavior | Existing keyboard/focus/navigation Playwright tests; historical 390×844 no-overflow observation | `36d3955`, `ae54637` | Partial: real soft keyboard/dictation pending |
+| §2 line 30 | OpenRouter allowlist/privacy and exact decimal member cost accounting | `tests::assistant::assistant_context_is_an_explicit_allowlist_without_private_transcript`; six `tests::assistant_usage` tests; `formatUsd` unit test | `4916ca7`, `247488a` | Mock verified; live provider pending below |
+| P3.1 line 220 | Integrated two-member token/profile, private state, direct/draft requests, approval/reversal, scope, Budgets, filters/preferences and read-only controls | `./frontend/scripts/household-e2e.sh` — 12/12; `./frontend/scripts/e2e.sh` — 48/48 | `ae54637` | Verified |
+| P3.1 line 221 | One sanctioned live synthetic OpenRouter UI call and exact usage cost after reopen | Not run: no sanctioned test credential injected; no `.env` read | — | Unverified external gate |
+| P3.1 line 222; audit line 80 | Real keyboard visibility, last-row scroll and OS dictation on phone/emulator | Not run: REA/Android tooling and device environment absent | — | Unverified external gate |
+| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below | `5456e39`, `ae54637` | Local criteria pass; two external gates pending |
+
+## Final local gate
+
+| Command | Expected | Observed |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | No formatting drift | Passed |
+| `cargo test --locked` | All Rust tests pass | **141 passed, 0 failed** |
+| `npm test` | All frontend unit tests pass | **24 passed** |
+| `npm run build` | TypeScript and production build pass | Passed |
+| `./frontend/scripts/e2e.sh` | Every single-member spec passes in isolation | **48 passed** across 8 specs |
+| `./frontend/scripts/household-e2e.sh` | Every household scenario passes in isolation | **12 passed** |
+| `git diff --check` | No whitespace errors | Passed |
+
+The Playwright auto fixture records browser API responses with status `>=400`. Tests explicitly mark
+deliberately exercised failures through `allowApiError`; the final runs reported **zero unexpected
+API 4xx/5xx responses**. Direct API fixture assertions separately require successful responses.
+
+## External prerequisite evidence
+
+Presence-only checks were used; no credential values, `.env` contents, device serials or user data
+were read or printed.
+
+| Check | Command | Observed |
+| --- | --- | --- |
+| Android tools | `command -v adb`; `ANDROID_HOME`/`ANDROID_SDK_ROOT` presence | `adb=absent`; `android_sdk_env=absent` |
+| REA read-only device list | `node /home/sujwalshannondmello/.local/share/rea/6.10.1/node_modules/rea-agents/scripts/rea.mjs list-adb-devices --json` | `capability_unavailable`; selected `adb` binary missing (`ENOENT`) |
+| Test-only OpenRouter injection | `OPENROUTER_API_KEY` and `PAISA_ASSISTANT_MODE` presence | Both absent from the current environment |
+
+Required to close the remaining gates:
+
+1. An authorized Android SDK/adb installation plus a connected physical device or emulator where the
+   disposable app can be installed and exercised for soft-keyboard visibility, last-row scroll and
+   OS dictation.
+2. A sanctioned test-only OpenRouter credential injected into the backend environment and approval
+   for at most one synthetic billable prompt through the normal UI, followed by exact member usage
+   history verification after reopen.
+
+No live provider call or Android execution was attempted without those prerequisites.
