@@ -480,6 +480,106 @@ async fn competing_reversal_approvals_post_only_one_reversal() {
 }
 
 #[tokio::test]
+async fn reviewed_draft_transfer_labels_apply_to_posted_and_pending_paths() {
+    let (app, _pool, _directory) = setup_household().await;
+    let source = owned_account(&app, 1, "Draft label source", 100000).await;
+    let savings = owned_account(&app, 1, "Draft label savings", 0).await;
+    let destination = owned_account(&app, 2, "Draft label destination", 100000).await;
+    let (status, label) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/labels",
+        json!({ "name": "Draft transfer label" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{label}");
+    let label_id = label["id"].as_i64().unwrap();
+
+    for (row_id, name, to_account_id, amount) in [
+        ("draft-same-owner", "Draft same-owner labels", savings, 1000),
+        (
+            "draft-cross-member",
+            "Draft cross-member labels",
+            destination,
+            2000,
+        ),
+    ] {
+        let (status, body) = send_json_as(
+            &app,
+            1,
+            "POST",
+            "/api/draft/rows",
+            json!({
+                "row_id": row_id,
+                "ordinal": 1,
+                "kind": "transfer",
+                "name": name,
+                "amount_minor": amount,
+                "date": "2026-11-29",
+                "account_id": source,
+                "to_account_id": to_account_id,
+                "labels": [label_id],
+                "manual": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (_, current) = get_as(&app, 1, "/api/draft").await;
+    let (status, receipt) = send_json_as(
+        &app,
+        1,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": current["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["transfer_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["pending_request_ids"].as_array().unwrap().len(), 1);
+
+    let (status, ledger) = get_as(&app, 1, "/api/ledger").await;
+    assert_eq!(status, StatusCode::OK, "{ledger}");
+    let same_owner = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Draft same-owner labels")
+        .unwrap();
+    assert_eq!(same_owner["labels"][0]["id"], label_id);
+    let request_id = receipt["pending_request_ids"][0].as_i64().unwrap();
+    let (status, outgoing) = get_as(&app, 1, "/api/transfer-requests").await;
+    assert_eq!(status, StatusCode::OK, "{outgoing}");
+    let request = outgoing["outgoing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["id"] == request_id)
+        .unwrap();
+    assert_eq!(request["labels"][0]["id"], label_id);
+
+    let (status, decision) = send_json_as(
+        &app,
+        2,
+        "POST",
+        &format!("/api/transfer-requests/{request_id}/approve"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{decision}");
+    let transfer_id = decision["posted_transfer_id"].as_i64().unwrap();
+    let (status, detail) = get_as(&app, 1, &format!("/api/transfers/{transfer_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["labels"][0]["id"], label_id);
+    assert_eq!(detail["reconciled"], false);
+    let after = get_as(&app, 1, "/api/state").await.1;
+    assert_eq!(balance_of(&after, "Draft label source"), 97000);
+    assert_eq!(balance_of(&after, "Draft label savings"), 1000);
+    assert_eq!(balance_of(&after, "Draft label destination"), 102000);
+}
+
+#[tokio::test]
 async fn overview_cross_member_transfer_is_pending_and_approval_applies_labels() {
     let (app, pool, _directory) = setup_household().await;
     let source = owned_account(&app, 1, "Overview sender", 500000).await;

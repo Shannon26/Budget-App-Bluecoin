@@ -3,6 +3,7 @@ import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
 import { useMemberContext } from "../../shared/MemberContext";
 import type { Member, TransferRequestRecord, TransferRequestsResponse } from "../../shared/types";
+import LabelChips from "../labels/LabelChips";
 
 interface TransferReviewProps {
   onBack: () => void;
@@ -108,6 +109,7 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
           )}
         </p>
         {request.note && <p className="cc-transfer-note">{request.note}</p>}
+        {request.labels.length > 0 && <LabelChips labels={request.labels} />}
         <div className="cc-transfer-actions">
           {direction === "incoming" && request.status === "pending" && (
             <>
@@ -225,6 +227,7 @@ export default function TransferReview({ onBack, onMessage, onChanged }: Transfe
                   </>
                 )}
               </p>
+              {request.labels.length > 0 && <LabelChips labels={request.labels} />}
               {request.can_reverse && (
                 <button
                   className="cc-button"

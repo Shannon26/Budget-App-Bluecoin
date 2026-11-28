@@ -85,7 +85,7 @@ export function useOverviewForms(
   const [members, setMembers] = useState<Member[]>([]);
 
   useEffect(() => {
-    if (!householdEnabled) {
+    if (!householdEnabled || !currentMember) {
       setMembers([]);
       return;
     }
