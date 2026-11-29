@@ -420,7 +420,6 @@ export interface DraftRow {
   credit_limit_minor: number | null;
   cutoff_day: number | null;
   due_day: number | null;
-  labels?: number[] | null;
   transfer_request: boolean;
 }
 

@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { allowApiError, expect, test, type APIRequestContext, type Page } from "./support/test";
 import { formatMinor } from "../src/shared/money";
 
@@ -18,6 +19,24 @@ async function createAccount(request: APIRequestContext, memberId: number, name:
   });
   expect(response.ok()).toBeTruthy();
   return (await response.json()).id as number;
+}
+
+function seedUnassignedAccount(name: string): number {
+  const databasePath = process.env.PAISA_E2E_DB;
+  expect(databasePath).toBeTruthy();
+  const database = new DatabaseSync(databasePath!);
+  try {
+    const row = database.prepare(
+      `INSERT INTO accounts
+         (name, currency, opening_balance_minor, created_at, account_type, note,
+          opening_date, hide_from_selection, hide_from_reports, owner_member_id)
+       VALUES (?, 'INR', 25000, ?, 'unclassified', '', NULL, 0, 0, NULL)
+       RETURNING id`,
+    ).get(name, new Date().toISOString()) as { id: number };
+    return row.id;
+  } finally {
+    database.close();
+  }
 }
 
 async function seedDraft(request: APIRequestContext, memberId: number, rowId: string, name: string) {
@@ -62,7 +81,6 @@ async function submitCrossMemberTransfer(
   sourceId: number,
   destinationId: number,
   name = "Browser approval transfer",
-  labelIds: number[] = [],
 ) {
   const draftResponse = await request.get("/api/draft", { headers: headers(1) });
   const draft = await draftResponse.json();
@@ -77,7 +95,6 @@ async function submitCrossMemberTransfer(
       date: "2026-11-28",
       account_id: sourceId,
       to_account_id: destinationId,
-      labels: labelIds,
       manual: true,
     },
   });
@@ -452,15 +469,9 @@ test("Overview submits cross-member transfers for approval with labels and no ba
   await expect(reopenedPostedCard.getByTestId("cc-reverse")).toHaveCount(0);
 });
 
-test("reviewed household batch reopens with labels, attribution, and private aliases", async ({ page, request }) => {
+test("reviewed household batch reopens with pending amount, attribution, and private aliases", async ({ page, request }) => {
   const sourceId = await createAccount(request, 1, "Combined source");
   const destinationId = await createAccount(request, 2, "Combined destination");
-  const labelResponse = await request.post("/api/labels", {
-    headers: headers(1),
-    data: { name: "Combined request label" },
-  });
-  expect(labelResponse.ok()).toBeTruthy();
-  const labelId = (await labelResponse.json()).id as number;
   const rows = [
     {
       row_id: "combined-account",
@@ -509,7 +520,6 @@ test("reviewed household batch reopens with labels, attribution, and private ali
   await transferRow.getByTestId("cc-row-edit").click();
   await page.getByTestId("cc-remember-alias").click();
   await expect(page.getByTestId("cc-remember-alias")).toContainText("Remembered");
-  await page.getByTestId(`cc-edit-label-${labelId}`).check();
   await page.getByTestId("cc-edit-save").click();
 
   await page.reload();
@@ -530,7 +540,6 @@ test("reviewed household batch reopens with labels, attribution, and private ali
   const outgoing = await (await request.get("/api/transfer-requests", { headers: headers(1) })).json();
   const pending = outgoing.outgoing.find((item: { name: string; status: string }) => item.name === "Combined request" && item.status === "pending");
   expect(pending.amount_minor).toBe(3000);
-  expect(pending.labels.map((label: { id: number }) => label.id)).toContain(labelId);
 
   await page.getByRole("button", { name: "View in Ledger", exact: true }).click();
   await expect(page.getByTestId("ledger-batch-banner")).toContainText(`Showing batch ${batchId}`);
@@ -555,7 +564,6 @@ test("reviewed household batch reopens with labels, attribution, and private ali
   await page.getByTestId("cc-transfer-badge").click();
   const incomingCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Combined request" });
   await expect(incomingCard).toContainText("₹30.00");
-  await expect(incomingCard).toContainText("Combined request label");
   await incomingCard.getByTestId("cc-approve").click();
   await expect(incomingCard).toContainText("approved");
   const afterApproval = await (await request.get("/api/state", { headers: headers(1) })).json();
@@ -564,7 +572,6 @@ test("reviewed household batch reopens with labels, attribution, and private ali
   expect(afterApproval.accounts.find((account: { name: string }) => account.name === "Combined wallet").balance_minor).toBe(98000);
   const afterLedger = await (await request.get("/api/ledger", { headers: headers(1) })).json();
   const posted = afterLedger.entries.find((entry: { name: string }) => entry.name === "Combined request");
-  expect(posted.labels.map((label: { id: number }) => label.id)).toContain(labelId);
   expect(posted.reconciled).toBe(false);
 
   await page.reload();
@@ -657,60 +664,46 @@ test("draft transfer hints, writable selection, and same-account validation matc
   expect(state.accounts.find((account: { id: number }) => account.id === destinationId).balance_minor).toBe(100000);
 });
 
-test("assignment review only exposes unassigned accounts and never proposes member zero", async ({ page }) => {
-  await page.route("**/api/household/assignments", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      json: {
-        can_assign: true,
-        accounts: [
-          { account_id: 9001, account_name: "Unassigned legacy", current_owner_member_id: null, proposed_owner_member_id: null, confirmed_owner_member_id: null },
-          { account_id: 9002, account_name: "Confirmed legacy", current_owner_member_id: 1, proposed_owner_member_id: 1, confirmed_owner_member_id: 1 },
-        ],
-      },
-    });
-  });
-  let proposal: { proposals: Array<{ account_id: number; owner_member_id: number }> } | null = null;
-  await page.route("**/api/household/assignments/propose", async (route) => {
-    proposal = route.request().postDataJSON();
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      json: {
-        can_assign: true,
-        accounts: [
-          { account_id: 9001, account_name: "Unassigned legacy", current_owner_member_id: null, proposed_owner_member_id: 2, confirmed_owner_member_id: null },
-        ],
-      },
-    });
-  });
+test("assignment review uses real local GET, propose, reload, and confirm", async ({ page, request }) => {
+  const legacyId = seedUnassignedAccount("Browser unassigned legacy");
   await page.goto("/");
+  await chooseProfile(page, "Member B");
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
+
+  await page.getByTestId("profile-switch").click();
   await chooseProfile(page, "Member A");
   await page.getByTestId("nav-accounts").click();
   await expect(page.getByTestId("cc-assignment-review")).toBeVisible();
   await expect(page.getByTestId("cc-assignment-select")).toHaveCount(1);
-  await expect(page.getByTestId("cc-assignment-review")).not.toContainText("Confirmed legacy");
-  await page.getByTestId("cc-assignment-owner-9001").selectOption("");
+  await expect(page.getByTestId("cc-assignment-review")).toContainText("Browser unassigned legacy");
+  await page.getByTestId(`cc-assignment-owner-${legacyId}`).selectOption("");
   await expect(page.getByTestId("cc-assignment-propose")).toBeDisabled();
-  await page.getByTestId("cc-assignment-owner-9001").selectOption("2");
+  await page.getByTestId(`cc-assignment-owner-${legacyId}`).selectOption("2");
   await expect(page.getByTestId("cc-assignment-propose")).toBeEnabled();
   await page.getByTestId("cc-assignment-propose").click();
-  expect(proposal).toEqual({ proposals: [{ account_id: 9001, owner_member_id: 2 }] });
-  await page.getByTestId("cc-account-owner-select").selectOption("2");
+  await expect(page.getByTestId(`cc-assignment-owner-${legacyId}`)).toHaveValue("2");
+  await expect(page.getByTestId("cc-assignment-confirm")).toBeEnabled();
+
+  await page.reload();
+  await page.getByTestId("nav-accounts").click();
+  await expect(page.getByTestId("cc-assignment-review")).toBeVisible();
+  await expect(page.getByTestId(`cc-assignment-owner-${legacyId}`)).toHaveValue("2");
+  await expect(page.getByTestId("cc-assignment-select")).toBeChecked();
+  await page.getByTestId("cc-assignment-confirm").click();
   await expect(page.getByTestId("cc-assignment-review")).toHaveCount(0);
+
+  const state = await (await request.get("/api/state", { headers: headers(1) })).json();
+  expect(state.accounts.find((account: { id: number }) => account.id === legacyId).owner_member_id).toBe(2);
+  await page.getByTestId("cc-account-owner-select").selectOption("2");
+  await expect(page.locator(".cc-account-list")).toContainText("Browser unassigned legacy");
+  await expect(page.getByTestId("cc-account-readonly")).toBeVisible();
 });
 
 test("pending counts, approval timestamps, and reversal eligibility survive reopening", async ({ page, request }) => {
   const sourceId = await createAccount(request, 1, "Approval source");
   const destinationId = await createAccount(request, 2, "Approval destination");
-  const labelResponse = await request.post("/api/labels", {
-    headers: headers(1),
-    data: { name: "Draft approval label" },
-  });
-  expect(labelResponse.ok()).toBeTruthy();
-  const labelId = (await labelResponse.json()).id as number;
-  await submitCrossMemberTransfer(request, sourceId, destinationId, "Browser approval transfer", [labelId]);
+  await submitCrossMemberTransfer(request, sourceId, destinationId);
   expect(await approvalBalances(request)).toEqual({ source: 100000, destination: 100000 });
 
   await page.goto("/");
@@ -720,7 +713,6 @@ test("pending counts, approval timestamps, and reversal eligibility survive reop
   await expect(page.getByRole("heading", { name: "Incoming · 1 pending" })).toBeVisible();
   const draftRequestCard = page.getByTestId("cc-transfer-request").filter({ hasText: "Browser approval transfer" });
   await expect(draftRequestCard).toContainText("₹50.00");
-  await expect(draftRequestCard).toContainText("Draft approval label");
   await draftRequestCard.getByTestId("cc-approve").click();
   await expect(draftRequestCard).toContainText("approved");
   await page.locator(".cc-back").click();

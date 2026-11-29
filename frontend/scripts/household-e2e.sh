@@ -84,7 +84,7 @@ for title in "${TEST_TITLES[@]}"; do
   curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/health >/dev/null
   curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5173/ >/dev/null
 
-  if ! PAISA_E2E_HOUSEHOLD=1 PAISA_E2E_HOUSEHOLD_TOKEN="$TOKEN" \
+  if ! PAISA_E2E_HOUSEHOLD=1 PAISA_E2E_HOUSEHOLD_TOKEN="$TOKEN" PAISA_E2E_DB="$DB" \
     npx playwright test e2e/household-profile.spec.ts --grep "$GREP"; then
     KEEP_RUN_DIR=1
     printf 'API log:\n' >&2

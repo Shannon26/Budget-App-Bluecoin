@@ -3,7 +3,6 @@ import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
 import AccountTypeSelect from "../accounts/AccountTypeSelect";
 import { isAccountSelectable } from "../accounts/accountClassification";
-import LabelMultiSelect from "../labels/LabelMultiSelect";
 import type {
   Account,
   AccountTypeDefinition,
@@ -12,7 +11,6 @@ import type {
   Draft,
   DraftRow,
   DraftRowKind,
-  Label,
 } from "../../shared/types";
 import {
   accountLabel,
@@ -90,7 +88,6 @@ interface RowEditorProps {
   row: DraftRow;
   accounts: Account[];
   categories: Category[];
-  labels: Label[];
   accountTypes: AccountTypeDefinition[];
   draftRows: DraftRow[];
   onSave: (row: DraftRow) => Promise<boolean>;
@@ -98,7 +95,7 @@ interface RowEditorProps {
 }
 
 /** Inline editor: it uses the same field patterns as the rest of the app and stays on the row. */
-function RowEditor({ row, accounts, categories, labels, accountTypes, draftRows, onSave, onCancel }: RowEditorProps) {
+function RowEditor({ row, accounts, categories, accountTypes, draftRows, onSave, onCancel }: RowEditorProps) {
   const [name, setName] = useState(row.name);
   const [kind, setKind] = useState<DraftRowKind>(row.kind);
   const [amountText, setAmountText] = useState(amountToInput(row.amount_minor));
@@ -109,7 +106,6 @@ function RowEditor({ row, accounts, categories, labels, accountTypes, draftRows,
     row.category_id === null ? "" : String(row.category_id),
   );
   const [note, setNote] = useState(row.note);
-  const [labelIds, setLabelIds] = useState<number[]>(row.labels ?? []);
   const [accountType, setAccountType] = useState(row.account_type ?? "cash");
   const [openingText, setOpeningText] = useState(amountToInput(row.opening_balance_minor));
   const [currentText, setCurrentText] = useState(amountToInput(row.current_balance_minor));
@@ -284,7 +280,6 @@ function RowEditor({ row, accounts, categories, labels, accountTypes, draftRows,
       credit_limit_minor: creditLimit,
       cutoff_day: cutoff,
       due_day: due,
-      labels: kind === "transfer" ? labelIds : null,
       status: "needs_input",
       issues: [],
     };
@@ -412,15 +407,6 @@ function RowEditor({ row, accounts, categories, labels, accountTypes, draftRows,
                   ? `Remembered ${rememberedDestinationName}`
                   : `Remember ${rememberedDestinationName} for this receiving account`}
               </button>
-            )}
-            {kind === "transfer" && (
-              <LabelMultiSelect
-                labels={labels}
-                selected={labelIds}
-                onChange={setLabelIds}
-                testIdPrefix="cc-edit-label"
-                disabled={saving}
-              />
             )}
             {kind !== "transfer" && (
               <label className="cc-edit-field">
@@ -805,7 +791,6 @@ export default function Review({
                       row={row}
                       accounts={data.accounts}
                       categories={data.categories}
-                      labels={data.labels}
                       accountTypes={data.account_types}
                       draftRows={draft.rows}
                       onSave={async (updated) => {

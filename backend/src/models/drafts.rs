@@ -77,8 +77,6 @@ pub struct DraftRow {
     pub credit_limit_minor: Option<i64>,
     pub cutoff_day: Option<i64>,
     pub due_day: Option<i64>,
-    /// Optional labels applied when a reviewed transfer is saved or approved.
-    pub labels: Option<Vec<i64>>,
     /// Cross-member transfers become pending requests rather than posted legs.
     pub transfer_request: bool,
 }

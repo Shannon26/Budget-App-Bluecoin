@@ -1425,7 +1425,7 @@ impl Store {
                                 reconciled: false,
                                 note: Some(row.note.clone()),
                                 occurred_at: Some(occurred_at),
-                                labels: row.labels.clone(),
+                                labels: None,
                             },
                             Some(member_id),
                             Some(save_key.as_str()),
@@ -1459,7 +1459,7 @@ impl Store {
                                 recipient_member_id: recipient,
                                 source_batch_id: Some(save_key.clone()),
                                 original_transfer_id: None,
-                                labels: row.labels.clone(),
+                                labels: None,
                             },
                         )
                         .await?;
