@@ -530,6 +530,38 @@ test("failed prompt retry reuses the same client id and retained text", async ({
   expect(submissionIds[0]).toBe(submissionIds[1]);
 });
 
+test("lost prompt response after server processing retries without a duplicate draft", async ({
+  page,
+  request,
+}) => {
+  await createAccount(request, `Lost prompt account ${Date.now()}`);
+  const submissionIds: string[] = [];
+  let attempts = 0;
+  await page.route("**/api/draft/prompt", async (route) => {
+    submissionIds.push(route.request().postDataJSON().client_prompt_id);
+    const serverResponse = await route.fetch();
+    if (attempts++ === 0) await route.abort("failed");
+    else await route.fulfill({ response: serverResponse });
+  });
+  await page.goto("/");
+  await page.getByTestId("cc-composer").fill("I spent ₹250.");
+  await page.getByTestId("cc-prepare").click();
+  await expect(page.locator(".cc-inline-error")).toContainText("Could not reach Paisa");
+  await expect(page.getByTestId("cc-composer")).toHaveValue("I spent ₹250.");
+  await page.getByRole("button", { name: "Retry Prepare draft", exact: true }).click();
+  await expect(page.getByTestId("cc-question")).toBeVisible();
+  expect(submissionIds).toHaveLength(2);
+  expect(submissionIds[0]).toBe(submissionIds[1]);
+  const draft = await (await request.get("/api/draft")).json();
+  expect(draft.rows).toHaveLength(1);
+  expect(
+    draft.prompts.filter(
+      (prompt: { submission_id: string; role: string }) =>
+        prompt.submission_id === submissionIds[0] && prompt.role === "member",
+    ),
+  ).toHaveLength(1);
+});
+
 test("lost save response stays unconfirmed and retries without duplicating", async ({
   page,
   request,
@@ -553,8 +585,11 @@ test("lost save response stays unconfirmed and retries without duplicating", asy
     },
   });
   expect(response.ok()).toBeTruthy();
+  let saveAttempts = 0;
   await page.route("**/api/draft/save", async (route) => {
-    await route.abort("failed");
+    const serverResponse = await route.fetch();
+    if (saveAttempts++ === 0) await route.abort("failed");
+    else await route.fulfill({ response: serverResponse });
   });
   await page.goto("/");
   await page.getByTestId("cc-continue-draft").click();
@@ -562,7 +597,6 @@ test("lost save response stays unconfirmed and retries without duplicating", asy
   await expect(page.locator(".cc-inline-error")).toContainText("Save is unconfirmed");
   await expect(page.getByTestId("cc-receipt")).toHaveCount(0);
   await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
-  await page.unroute("**/api/draft/save");
   await page.getByRole("button", { name: "Retry Save to Ledger", exact: true }).click();
   await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
   expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore + 1);
