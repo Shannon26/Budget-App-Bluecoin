@@ -222,6 +222,11 @@
     grid-template-columns: 1fr 1fr;
   }
 
+  .cc-draft-status {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
   .cc-review-row {
     padding: 12px;
   }

@@ -593,7 +593,9 @@ export default function Review({
     [data.accounts],
   );
   const canSave =
-    !busy && isReadyToSave(draft.rows, data.categories, data.account_types);
+    !question &&
+    !busy &&
+    isReadyToSave(draft.rows, data.categories, data.account_types);
 
   useEffect(() => {
     setSelected((current) =>
@@ -666,14 +668,26 @@ export default function Review({
       </div>
 
       <div className="cc-draft-status" data-testid="cc-draft-status">
-        <strong>Draft only · Not posted to Ledger</strong>
-        <span>
-          {question
-            ? "Answer the question to update this draft."
-            : canSave
-              ? `Ready to post ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"} to Ledger.`
-              : "Resolve the highlighted rows, then save to Ledger."}
-        </span>
+        <div>
+          <strong>Draft only · Not posted to Ledger</strong>
+          <span>
+            {question
+              ? "Answer or choose an item, or edit/assign a row manually."
+              : canSave
+                ? `Ready to post ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"} to Ledger.`
+                : "Resolve the highlighted rows, then save to Ledger."}
+          </span>
+        </div>
+        {!question && prompts.length > 0 && (
+          <button
+            className="text-button"
+            data-testid="cc-correct-request"
+            type="button"
+            onClick={correctLastRequest}
+          >
+            Correct last request
+          </button>
+        )}
       </div>
 
       {error && (
@@ -691,10 +705,12 @@ export default function Review({
         <DraftQuestionPanel
           question={question}
           draft={draft}
+          accounts={data.accounts}
           value={details}
           onChange={setDetails}
           onSubmit={() => void submitDetails()}
           onChooseTarget={onChooseTarget}
+          onAddAccounts={onAddAccounts}
           busy={busy || detailsBusy}
           inputTestId="cc-add-details"
           submitTestId="cc-add-details-submit"
@@ -872,11 +888,6 @@ export default function Review({
             <label className="cc-field-label" htmlFor="cc-add-details-input">
               Add details or correct the draft
             </label>
-            {prompts.length > 0 && (
-              <button className="text-button" type="button" onClick={correctLastRequest}>
-                Correct last request
-              </button>
-            )}
           </div>
           <textarea
             id="cc-add-details-input"
@@ -924,9 +935,11 @@ export default function Review({
         >
           {busy
             ? "Saving…"
-            : saveUncertain
-              ? "Retry Save to Ledger"
-              : `Save to Ledger${draft.rows.length > 0 ? ` · ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"}` : ""}`}
+            : question
+              ? "Save unavailable · answer question"
+              : saveUncertain
+                ? "Retry Save to Ledger"
+                : `Save to Ledger${draft.rows.length > 0 ? ` · ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"}` : ""}`}
         </button>
         <button className="cc-button cc-discard" type="button" onClick={onDiscard}>
           Discard draft

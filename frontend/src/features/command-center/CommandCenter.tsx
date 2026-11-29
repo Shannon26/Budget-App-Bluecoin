@@ -469,6 +469,7 @@ export default function CommandCenter({
         <DraftQuestionPanel
           question={question}
           draft={draft}
+          accounts={data.accounts}
           value={composer}
           onChange={(value) => {
             setComposer(value);
@@ -484,6 +485,7 @@ export default function CommandCenter({
             });
           }}
           onChooseTarget={chooseQuestionTarget}
+          onAddAccounts={() => addRow("new_account")}
           busy={busy}
           inputTestId="cc-composer"
           submitTestId="cc-prepare"

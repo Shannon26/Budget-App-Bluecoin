@@ -146,7 +146,7 @@ test("prompt batch resolves accounts, saves, and appears in the ledger", async (
   await page.getByTestId("cc-save").click();
   await expect(page.getByTestId("cc-receipt")).toBeVisible();
   await expect(page.getByTestId("cc-receipt-saved")).toContainText("2 entries");
-  await expect(page.getByTestId("cc-receipt-pending")).toContainText("No transfers");
+  await expect(page.getByTestId("cc-receipt-pending")).toHaveCount(0);
   const batchId = (await page.getByTestId("cc-receipt").innerText()).match(/Batch (\d+:\d+)/)?.[1];
   expect(batchId).toBeTruthy();
 
@@ -380,8 +380,9 @@ test("first-use question, account answer, and correction update one draft row", 
   await page.getByRole("button", { name: "Prepare draft", exact: true }).click();
 
   await expect(page.getByTestId("cc-question")).toContainText(
-    "Which account paid for “I spent”?",
+    "Which account did you pay from?",
   );
+  await expect(page.getByTestId("cc-question-account").filter({ hasText: "HDFC" })).toBeVisible();
   await expect(page.getByTestId("cc-question-context")).toContainText("I spent ₹250.");
   await expect(page.getByTestId("cc-question-context")).toContainText("₹250.00");
   await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
@@ -390,7 +391,7 @@ test("first-use question, account answer, and correction update one draft row", 
   await page.reload();
   await page.getByTestId("cc-continue-draft").click();
   await expect(page.getByTestId("cc-question")).toContainText(
-    "Which account paid for “I spent”?",
+    "Which account did you pay from?",
   );
   const before = await (await request.get("/api/draft")).json();
   const rowId = before.rows[0].row_id as string;
@@ -410,6 +411,7 @@ test("first-use question, account answer, and correction update one draft row", 
   await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
   await page.getByTestId("cc-add-details-submit").click();
   await expect(page.getByTestId("cc-review-row")).toContainText("₹200.00");
+  await expect(page.getByTestId("cc-correct-request")).toBeVisible();
   current = await (await request.get("/api/draft")).json();
   expect(current.rows).toHaveLength(1);
   expect(current.rows[0]).toMatchObject({
@@ -432,6 +434,23 @@ test("first-use question, account answer, and correction update one draft row", 
   await expect(page.getByTestId("cc-question")).toHaveCount(0);
   await expect(page.getByTestId("cc-continue-draft")).toHaveCount(0);
   await expect(page.locator(".message-success")).toHaveCount(0);
+});
+
+test("required account question offers Add accounts when none are eligible", async ({ page, request }) => {
+  const state = await (await request.get("/api/state")).json();
+  for (const account of state.accounts) {
+    await request.put(`/api/accounts/${account.id}`, {
+      data: { hide_from_selection: true, hide_from_reports: true },
+    });
+  }
+  await page.goto("/");
+  await page.getByTestId("cc-composer").fill("I spent ₹250.");
+  await page.getByTestId("cc-prepare").click();
+  await expect(page.getByTestId("cc-question")).toContainText("No eligible accounts yet.");
+  await page.getByTestId("cc-question").getByRole("button", { name: "Add accounts", exact: true }).click();
+  await expect(page.getByTestId("cc-question")).toHaveCount(0);
+  await expect(page.getByTestId("cc-review-row")).toHaveCount(2);
+  await expect(page.getByTestId("cc-save")).toBeDisabled();
 });
 
 test("target choices wait for an explicit item and retain the correction", async ({
@@ -462,6 +481,9 @@ test("target choices wait for an explicit item and retain the correction", async
 
   await expect(page.getByTestId("cc-question")).toContainText("Which item should be ₹200.00?");
   await expect(page.getByTestId("cc-question-target")).toHaveCount(2);
+  await expect(page.getByTestId("cc-save")).toBeDisabled();
+  await expect(page.getByTestId("cc-save")).toContainText("Save unavailable");
+  await page.getByTestId("cc-save").evaluate((button: HTMLButtonElement) => button.click());
   let current = await (await request.get("/api/draft")).json();
   expect(current.rows.map((row: { amount_minor: number }) => row.amount_minor)).toEqual([25000, 8000]);
 

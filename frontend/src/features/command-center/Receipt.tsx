@@ -109,40 +109,40 @@ export default function Receipt({
         )}
       </div>
 
-      <div className="cc-card" data-testid="cc-receipt-pending">
-        <h2>Waiting for approval</h2>
-        {counts.pending === 0 ? (
-          <p>No transfers were submitted for approval in this batch.</p>
-        ) : loadingPending ? (
-          <p role="status">Loading pending transfers…</p>
-        ) : (
-          <ul className="cc-pending-list">
-            {receipt.pending_request_ids.map((id) => {
-              const request = pending.find((candidate) => candidate.id === id);
-              return (
-                <li key={id}>
-                  <strong>Request #{id}</strong>
-                  <span>
-                    {request
-                      ? `${request.name || "Transfer"} · ${formatMinor(request.amount_minor)} · ${request.requested_date} · ${request.status}`
-                      : "Submitted for the receiving member’s approval"}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <button className="cc-button" type="button" onClick={onOpenTransfers}>
-          Review transfers →
-        </button>
-      </div>
+      {counts.pending > 0 && (
+        <div className="cc-card" data-testid="cc-receipt-pending">
+          <h2>Waiting for approval</h2>
+          {loadingPending ? (
+            <p role="status">Loading pending transfers…</p>
+          ) : (
+            <ul className="cc-pending-list">
+              {receipt.pending_request_ids.map((id) => {
+                const request = pending.find((candidate) => candidate.id === id);
+                return (
+                  <li key={id}>
+                    <strong>Request #{id}</strong>
+                    <span>
+                      {request
+                        ? `${request.name || "Transfer"} · ${formatMinor(request.amount_minor)} · ${request.requested_date} · ${request.status}`
+                        : "Submitted for the receiving member’s approval"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <button className="cc-button" type="button" onClick={onOpenTransfers}>
+            Review transfers →
+          </button>
+        </div>
+      )}
 
       <div className="cc-receipt-actions">
-        <button className="primary-button" type="button" onClick={onViewLedger}>
-          View in Ledger
-        </button>
-        <button className="cc-button" type="button" onClick={onNewDraft}>
+        <button className="primary-button" type="button" onClick={onNewDraft}>
           Start another request
+        </button>
+        <button className="cc-button" type="button" onClick={onViewLedger}>
+          View in Ledger
         </button>
       </div>
     </section>

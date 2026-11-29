@@ -75,8 +75,10 @@
 }
 
 .cc-draft-status {
-  display: grid;
-  gap: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 12px 15px;
   border: 1px solid rgba(23, 63, 53, 0.1);
   border-radius: 12px;
@@ -160,6 +162,38 @@
   color: #fffdf5;
   background: var(--green);
   font-size: 11px;
+}
+
+.cc-question-accounts {
+  display: grid;
+  gap: 8px;
+}
+
+.cc-question-accounts .cc-field-label {
+  margin: 0;
+}
+
+.cc-question-account-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cc-question-empty-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f7f0;
+}
+
+.cc-question-empty-accounts p {
+  margin: 0;
+  color: #6d8077;
+  font-size: 12px;
 }
 
 .cc-question-reply {
