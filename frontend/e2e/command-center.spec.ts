@@ -368,6 +368,184 @@ test("account-only receipts open the created account history", async ({ page }) 
   await expect(page.getByTestId("ledger-batch-banner")).toHaveCount(0);
 });
 
+test("first-use question, account answer, and correction update one draft row", async ({
+  page,
+  request,
+}) => {
+  const accountId = await createAccount(request, `First-use HDFC ${Date.now()}`);
+  const ledgerBefore = (await (await request.get("/api/ledger")).json()).total_count as number;
+  await page.goto("/");
+  await expect(page.getByTestId("cc-ledger-status")).toContainText("Nothing is posted to Ledger");
+  await page.getByTestId("cc-composer").fill("I spent ₹250.");
+  await page.getByRole("button", { name: "Prepare draft", exact: true }).click();
+
+  await expect(page.getByTestId("cc-question")).toContainText(
+    "Which account paid for “I spent”?",
+  );
+  await expect(page.getByTestId("cc-question-context")).toContainText("I spent ₹250.");
+  await expect(page.getByTestId("cc-question-context")).toContainText("₹250.00");
+  await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
+  await expect(page.getByTestId("cc-save")).toBeDisabled();
+
+  await page.reload();
+  await page.getByTestId("cc-continue-draft").click();
+  await expect(page.getByTestId("cc-question")).toContainText(
+    "Which account paid for “I spent”?",
+  );
+  const before = await (await request.get("/api/draft")).json();
+  const rowId = before.rows[0].row_id as string;
+
+  await page.getByTestId("cc-add-details").fill("HDFC");
+  await page.getByTestId("cc-add-details-submit").click();
+  await expect(page.getByTestId("cc-question")).toHaveCount(0);
+  await expect(page.getByTestId("cc-review-row")).toContainText("₹250.00");
+  let current = await (await request.get("/api/draft")).json();
+  expect(current.rows).toHaveLength(1);
+  expect(current.rows[0]).toMatchObject({
+    row_id: rowId,
+    amount_minor: 25000,
+    account_id: accountId,
+  });
+
+  await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
+  await page.getByTestId("cc-add-details-submit").click();
+  await expect(page.getByTestId("cc-review-row")).toContainText("₹200.00");
+  current = await (await request.get("/api/draft")).json();
+  expect(current.rows).toHaveLength(1);
+  expect(current.rows[0]).toMatchObject({
+    row_id: rowId,
+    amount_minor: 20000,
+    account_id: accountId,
+  });
+  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore);
+
+  await expect(page.getByTestId("cc-save")).toBeEnabled();
+  await page.getByTestId("cc-save").click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
+  await expect(page.getByTestId("cc-receipt-items")).toContainText("I spent");
+  await expect(page.getByTestId("cc-receipt-items")).toContainText("₹200.00");
+  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore + 1);
+
+  await page.getByRole("button", { name: "Start another request", exact: true }).click();
+  await expect(page.getByTestId("cc-composer")).toHaveValue("");
+  await expect(page.getByTestId("cc-receipt")).toHaveCount(0);
+  await expect(page.getByTestId("cc-question")).toHaveCount(0);
+  await expect(page.getByTestId("cc-continue-draft")).toHaveCount(0);
+  await expect(page.locator(".message-success")).toHaveCount(0);
+});
+
+test("target choices wait for an explicit item and retain the correction", async ({
+  page,
+  request,
+}) => {
+  const accountId = await createAccount(request, `Choice account ${Date.now()}`);
+  const ledgerBefore = (await (await request.get("/api/ledger")).json()).total_count as number;
+  for (const seed of [
+    { row_id: "choice-lunch", name: "Lunch", amount_minor: 25000, ordinal: 1 },
+    { row_id: "choice-coffee", name: "Coffee", amount_minor: 8000, ordinal: 2 },
+  ]) {
+    const response = await request.post("/api/draft/rows", {
+      data: {
+        ...draftRow({ ...seed, kind: "expense", date: localDateValue() }),
+        account_id: accountId,
+        manual: true,
+        status: "ready",
+        issues: [],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+  }
+  await page.goto("/");
+  await page.getByTestId("cc-continue-draft").click();
+  await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
+  await page.getByTestId("cc-add-details-submit").click();
+
+  await expect(page.getByTestId("cc-question")).toContainText("Which item should be ₹200.00?");
+  await expect(page.getByTestId("cc-question-target")).toHaveCount(2);
+  let current = await (await request.get("/api/draft")).json();
+  expect(current.rows.map((row: { amount_minor: number }) => row.amount_minor)).toEqual([25000, 8000]);
+
+  await page.getByTestId("cc-question-target").first().click();
+  await expect(page.getByTestId("cc-question")).toHaveCount(0);
+  current = await (await request.get("/api/draft")).json();
+  expect(current.rows).toHaveLength(2);
+  expect(current.rows.find((row: { row_id: string }) => row.row_id === "choice-lunch")).toMatchObject({
+    amount_minor: 20000,
+    account_id: accountId,
+  });
+  expect(current.rows.find((row: { row_id: string }) => row.row_id === "choice-coffee")).toMatchObject({
+    amount_minor: 8000,
+    account_id: accountId,
+  });
+  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore);
+});
+
+test("failed prompt retry reuses the same client id and retained text", async ({ page, request }) => {
+  await createAccount(request, `Retry account ${Date.now()}`);
+  const submissionIds: string[] = [];
+  let attempts = 0;
+  allowApiError("POST", "/api/draft/prompt", 500);
+  await page.route("**/api/draft/prompt", async (route) => {
+    submissionIds.push(route.request().postDataJSON().client_prompt_id);
+    if (attempts++ === 0) {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "assistant offline" }),
+      });
+    } else {
+      await route.continue();
+    }
+  });
+  await page.goto("/");
+  await page.getByTestId("cc-composer").fill("I spent ₹250.");
+  await page.getByTestId("cc-prepare").click();
+  await expect(page.locator(".cc-inline-error")).toContainText("assistant offline");
+  await expect(page.getByTestId("cc-composer")).toHaveValue("I spent ₹250.");
+  await page.getByRole("button", { name: "Retry Prepare draft", exact: true }).click();
+  await expect(page.getByTestId("cc-question")).toBeVisible();
+  expect(submissionIds).toHaveLength(2);
+  expect(submissionIds[0]).toBe(submissionIds[1]);
+});
+
+test("lost save response stays unconfirmed and retries without duplicating", async ({
+  page,
+  request,
+}) => {
+  const accountId = await createAccount(request, `Save retry ${Date.now()}`);
+  const ledgerBefore = (await (await request.get("/api/ledger")).json()).total_count as number;
+  const response = await request.post("/api/draft/rows", {
+    data: {
+      ...draftRow({
+        row_id: "save-retry-row",
+        ordinal: 1,
+        kind: "expense",
+        name: "Lunch",
+        amount_minor: 20000,
+        date: localDateValue(),
+      }),
+      account_id: accountId,
+      manual: true,
+      status: "ready",
+      issues: [],
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  await page.route("**/api/draft/save", async (route) => {
+    await route.abort("failed");
+  });
+  await page.goto("/");
+  await page.getByTestId("cc-continue-draft").click();
+  await page.getByTestId("cc-save").click();
+  await expect(page.locator(".cc-inline-error")).toContainText("Save is unconfirmed");
+  await expect(page.getByTestId("cc-receipt")).toHaveCount(0);
+  await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
+  await page.unroute("**/api/draft/save");
+  await page.getByRole("button", { name: "Retry Save to Ledger", exact: true }).click();
+  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
+  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore + 1);
+});
+
 test("accounts is main navigation and single-member mode hides household clutter", async ({ page, request }) => {
   const accountName = `CC accounts ${Date.now()}`;
   const accountId = await createAccount(request, accountName);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../../shared/api";
+import { ApiError, api } from "../../shared/api";
 import { localDateValue } from "../../shared/date";
 import { useMemberContext } from "../../shared/MemberContext";
 import type {
@@ -11,6 +11,7 @@ import type {
   SaveReceipt,
 } from "../../shared/types";
 import AccountsView from "./AccountsView";
+import DraftQuestionPanel from "./DraftQuestionPanel";
 import Receipt from "./Receipt";
 import Review from "./Review";
 import TransferReview from "./TransferReview";
@@ -27,6 +28,13 @@ interface CommandCenterProps {
   onOpenLedger: (entryId?: number, batchId?: string) => void;
   onOpenAccountHistory: (accountId: number) => void;
   onOpenOverview: () => void;
+}
+
+interface PendingPrompt {
+  text: string;
+  id: string;
+  targetRowId?: string;
+  questionSubmissionId?: string;
 }
 
 const EXAMPLE_PROMPT =
@@ -72,6 +80,8 @@ export default function CommandCenter({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [failedPrompt, setFailedPrompt] = useState<PendingPrompt | null>(null);
+  const [saveUncertain, setSaveUncertain] = useState(false);
   const [receipt, setReceipt] = useState<SaveReceipt | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
   const [incomingCount, setIncomingCount] = useState(pendingIncomingRequests);
@@ -132,41 +142,67 @@ export default function CommandCenter({
   // A nav click always leaves the receipt behind and returns to that screen.
   useEffect(() => {
     setShowReceipt(false);
+    setError(null);
+    setNotice(null);
   }, [screen]);
 
   const applyDraft = useCallback((next: Draft) => {
     setDraft(next);
     setDraftUnavailable(false);
+    setError(null);
+    setNotice(null);
+    setFailedPrompt(null);
+    setSaveUncertain(false);
   }, []);
 
   const submitPrompt = useCallback(
-    async (text: string, navigateOnRows = true): Promise<boolean> => {
+    async (
+      text: string,
+      navigateOnRows = true,
+      target?: { targetRowId?: string; questionSubmissionId?: string },
+    ): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed || busy) return false;
+      const retry =
+        failedPrompt?.text === trimmed &&
+        failedPrompt.targetRowId === target?.targetRowId &&
+        failedPrompt.questionSubmissionId === target?.questionSubmissionId
+          ? failedPrompt
+          : null;
+      const clientPromptId = retry?.id ?? newLocalRowId("prompt");
       setBusy(true);
       setError(null);
       setNotice(null);
       try {
-        const response = await api.appendPrompt(
-          trimmed,
-          newLocalRowId("prompt"),
-          draft.local_date,
-        );
+        const response = await api.appendPrompt(trimmed, clientPromptId, draft.local_date, {
+          targetRowId: target?.targetRowId,
+          questionSubmissionId: target?.questionSubmissionId,
+        });
         applyDraft(response.draft);
         const feedback = response.clarification ?? response.message;
-        if (feedback) setNotice(feedback);
+        if (feedback && !response.question) setNotice(feedback);
+        if (navigateOnRows) setComposer("");
         if (navigateOnRows && response.draft.rows.length > 0) onScreen("review");
         return true;
       } catch (reason) {
-        const message = reasonText(reason, "Could not prepare that prompt");
+        const message =
+          reason instanceof ApiError
+            ? reason.message
+            : "Could not reach Paisa. Your request is still here—retry.";
         setError(message);
+        setFailedPrompt({
+          text: trimmed,
+          id: clientPromptId,
+          targetRowId: target?.targetRowId,
+          questionSubmissionId: target?.questionSubmissionId,
+        });
         return false;
       } finally {
         setBusy(false);
         void loadUsage();
       }
     },
-    [applyDraft, busy, draft.local_date, loadUsage, onMessage, onScreen],
+    [applyDraft, busy, draft.local_date, failedPrompt, loadUsage, onScreen],
   );
 
   const addRow = useCallback(
@@ -256,6 +292,8 @@ export default function CommandCenter({
         setReceipt(saved);
         setDraft(emptyDraft(memberId));
         setComposer("");
+        setFailedPrompt(null);
+        setSaveUncertain(false);
         setNotice(null);
         setShowReceipt(true);
         onMessage("Draft saved to your ledger.");
@@ -266,8 +304,20 @@ export default function CommandCenter({
           // The receipt still reflects the committed batch.
         }
       } catch (reason) {
-        const message = reasonText(reason, "Could not save the draft");
-        setError(message);
+        if (reason instanceof ApiError && reason.status === 400) {
+          setSaveUncertain(false);
+          setError(`Could not save: ${reason.message}`);
+        } else if (reason instanceof ApiError && reason.status === 401) {
+          setSaveUncertain(true);
+          setError(
+            "Save is unconfirmed because your session expired. Sign in again and check Ledger before retrying.",
+          );
+        } else {
+          setSaveUncertain(true);
+          setError(
+            "Save is unconfirmed. Check Ledger or retry the same draft; Paisa will not post it twice.",
+          );
+        }
       } finally {
         setBusy(false);
       }
@@ -286,6 +336,8 @@ export default function CommandCenter({
       }
       setDraft(emptyDraft(memberId));
       setComposer("");
+      setFailedPrompt(null);
+      setSaveUncertain(false);
       setReceipt(null);
       setShowReceipt(false);
       onScreen("command-center");
@@ -293,9 +345,12 @@ export default function CommandCenter({
   }, [memberId, onMessage, onScreen]);
 
   const startNewDraft = useCallback(() => {
+    onMessage("");
     setShowReceipt(false);
     setReceipt(null);
     setComposer("");
+    setFailedPrompt(null);
+    setSaveUncertain(false);
     setError(null);
     setNotice(null);
     setDraft(emptyDraft(memberId));
@@ -307,15 +362,29 @@ export default function CommandCenter({
         // A fresh local draft is already in place.
       }
     })();
-  }, [applyDraft, memberId, onScreen]);
+  }, [applyDraft, memberId, onMessage, onScreen]);
+
+  const chooseQuestionTarget = useCallback(
+    (rowId: string) => {
+      const question = draft.question;
+      if (!question) return;
+      void submitPrompt(question.pending_text ?? "Selected item", true, {
+        targetRowId: rowId,
+        questionSubmissionId: question.submission_id,
+      });
+    },
+    [draft.question, submitPrompt],
+  );
 
   const prompts = ownPrompts(draft.prompts);
+  const question = draft.question;
 
   if (receipt && showReceipt) {
     return (
       <Receipt
         receipt={receipt}
         accounts={data.accounts}
+        entries={data.entries}
         onViewLedger={() => {
           if (
             receipt.entry_ids.length === 0 &&
@@ -341,11 +410,13 @@ export default function CommandCenter({
         busy={busy}
         error={error}
         notice={notice}
+        saveUncertain={saveUncertain}
         onAssign={assignAccount}
         onReplace={replaceRow}
         onRemove={removeRow}
         onSave={save}
-        onAddDetails={(text) => submitPrompt(text, false)}
+        onAddDetails={(text, target) => submitPrompt(text, false, target)}
+        onChooseTarget={chooseQuestionTarget}
         onBack={() => onScreen("command-center")}
         onAddManual={() => addRow("expense")}
         onAddAccounts={() => addRow("new_account")}
@@ -389,52 +460,91 @@ export default function CommandCenter({
           Describe a day’s activity in your own words, or build it row by row. Review everything
           before it reaches your ledger.
         </p>
+        <p className="cc-ledger-status" data-testid="cc-ledger-status">
+          Draft only · Nothing is posted to Ledger until you review and save.
+        </p>
       </div>
 
-      <div className="cc-card cc-compose-card">
-        <label className="cc-field-label" htmlFor="cc-composer-input">
-          What happened?
-        </label>
-        <textarea
-          id="cc-composer-input"
-          data-testid="cc-composer"
-          className="cc-composer-input"
-          placeholder={EXAMPLE_PROMPT}
+      {question ? (
+        <DraftQuestionPanel
+          question={question}
+          draft={draft}
           value={composer}
-          onChange={(event) => {
-            setComposer(event.target.value);
-            if (error) setError(null);
+          onChange={(value) => {
+            setComposer(value);
+            setError(null);
+            setNotice(null);
+            onMessage("");
+            if (failedPrompt && failedPrompt.text !== value.trim()) setFailedPrompt(null);
           }}
-          rows={4}
+          onSubmit={() => {
+            void submitPrompt(composer, true, {
+              targetRowId: question.kind === "required_field" ? question.row_id : undefined,
+              questionSubmissionId: question.submission_id,
+            });
+          }}
+          onChooseTarget={chooseQuestionTarget}
+          busy={busy}
+          inputTestId="cc-composer"
+          submitTestId="cc-prepare"
+          retrying={failedPrompt?.text === composer.trim()}
         />
-        <p className="cc-field-hint">Type or use your phone’s dictation. One prompt can cover a whole day.</p>
-        <button
-          className="primary-button cc-prepare"
-          data-testid="cc-prepare"
-          type="button"
-          disabled={busy || composer.trim().length === 0}
-          onClick={() => {
-            void submitPrompt(composer);
-          }}
-        >
-          {busy ? "Preparing…" : "Prepare"}
-        </button>
-        <details className="cc-history" data-testid="cc-prompt-history">
-          <summary>Prompt history</summary>
-          {prompts.length === 0 ? (
-            <p>No prompts in this draft yet.</p>
-          ) : (
-            <ol>
-              {prompts.map((prompt) => (
-                <li key={`${prompt.submission_id}-${prompt.seq}`}>
-                  <span>{prompt.text}</span>
-                  <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
-                </li>
-              ))}
-            </ol>
-          )}
-        </details>
-      </div>
+      ) : (
+        <div className="cc-card cc-compose-card">
+          <label className="cc-field-label" htmlFor="cc-composer-input">
+            What happened?
+          </label>
+          <textarea
+            id="cc-composer-input"
+            data-testid="cc-composer"
+            className="cc-composer-input"
+            placeholder={EXAMPLE_PROMPT}
+            value={composer}
+            onChange={(event) => {
+              setComposer(event.target.value);
+              setError(null);
+              setNotice(null);
+              onMessage("");
+              if (failedPrompt && failedPrompt.text !== event.target.value.trim()) {
+                setFailedPrompt(null);
+              }
+            }}
+            rows={4}
+          />
+          <p className="cc-field-hint">Type or use your phone’s dictation. One prompt can cover a whole day.</p>
+          <button
+            className="primary-button cc-prepare"
+            data-testid="cc-prepare"
+            type="button"
+            disabled={busy || composer.trim().length === 0}
+            onClick={() => {
+              void submitPrompt(composer);
+            }}
+          >
+            {busy
+              ? "Preparing…"
+              : failedPrompt?.text === composer.trim()
+                ? "Retry Prepare draft"
+                : "Prepare draft"}
+          </button>
+        </div>
+      )}
+
+      <details className="cc-history" data-testid="cc-prompt-history">
+        <summary>Prompt history</summary>
+        {prompts.length === 0 ? (
+          <p>No prompts in this draft yet.</p>
+        ) : (
+          <ol>
+            {prompts.map((prompt) => (
+              <li key={`${prompt.submission_id}-${prompt.seq}`}>
+                <span>{prompt.text}</span>
+                <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
+              </li>
+            ))}
+          </ol>
+        )}
+      </details>
 
       {error && (
         <div className="cc-inline-error" role="alert">

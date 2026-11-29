@@ -136,9 +136,15 @@
     font-size: 16px;
   }
 
-  .cc-prepare {
+  .cc-prepare,
+  .cc-question-submit,
+  .cc-followup-submit {
     width: 100%;
     max-width: none;
+  }
+
+  .cc-question-reply {
+    min-height: 76px;
   }
 
   .cc-entry-points {
@@ -240,8 +246,13 @@
 
 /* Phone keyboard open: the composer and pinned Save stay in reach. */
 @media (max-width: 720px) and (max-height: 620px) {
-  .cc-composer-input {
-    min-height: 84px;
+  .cc-composer-input,
+  .cc-question-reply {
+    min-height: 72px;
+  }
+
+  .cc-question-context {
+    padding: 10px 12px;
   }
 
   .cc-review-list {

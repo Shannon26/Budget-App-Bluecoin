@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
 import { formatMinor } from "../../shared/money";
 import { useMemberContext } from "../../shared/MemberContext";
-import type { Account, SaveReceipt, TransferRequestRecord } from "../../shared/types";
+import type { Account, LedgerEntry, SaveReceipt, TransferRequestRecord } from "../../shared/types";
 import { receiptCounts } from "./draft";
 
 interface ReceiptProps {
   receipt: SaveReceipt;
   accounts: Account[];
+  entries: LedgerEntry[];
   onViewLedger: () => void;
   onNewDraft: () => void;
   onOpenTransfers: () => void;
@@ -16,6 +17,7 @@ interface ReceiptProps {
 export default function Receipt({
   receipt,
   accounts,
+  entries,
   onViewLedger,
   onNewDraft,
   onOpenTransfers,
@@ -60,6 +62,7 @@ export default function Receipt({
   const accountNames = accounts
     .filter((account) => receipt.accounts_created.includes(account.id))
     .map((account) => account.name);
+  const savedEntries = entries.filter((entry) => entry.source_batch_id === receipt.batch_id);
 
   return (
     <section className="cc-shell cc-receipt" data-testid="cc-receipt">
@@ -82,6 +85,28 @@ export default function Receipt({
           Saved by {currentMember?.name ?? `Member ${receipt.member_id}`}
         </p>
         {accountNames.length > 0 && <p>New accounts: {accountNames.join(", ")}</p>}
+        {(savedEntries.length > 0 ||
+          receipt.entry_ids.length > 0 ||
+          receipt.transfer_ids.length > 0) && (
+          <div className="cc-receipt-items" data-testid="cc-receipt-items">
+            {savedEntries.length > 0 ? (
+              <ul>
+                {savedEntries.map((entry) => (
+                  <li key={entry.id}>
+                    {entry.name || "Entry"} · {formatMinor(entry.amount_minor)}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              receipt.entry_ids.length > 0 && (
+                <p>Entries: {receipt.entry_ids.map((id) => `#${id}`).join(", ")}</p>
+              )
+            )}
+            {receipt.transfer_ids.length > 0 && (
+              <p>Transfers: {receipt.transfer_ids.map((id) => `#${id}`).join(", ")}</p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="cc-card" data-testid="cc-receipt-pending">
@@ -117,7 +142,7 @@ export default function Receipt({
           View in Ledger
         </button>
         <button className="cc-button" type="button" onClick={onNewDraft}>
-          Start a new draft
+          Start another request
         </button>
       </div>
     </section>

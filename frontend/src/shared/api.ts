@@ -348,13 +348,20 @@ export const api = {
   // Command Center: private drafts and reviewed batch save.
   draft: () => request<Draft>("/draft"),
   assistantUsage: () => request<AssistantUsageSummary>("/assistant/usage"),
-  appendPrompt: (text: string, clientPromptId: string, localDate?: string) =>
+  appendPrompt: (
+    text: string,
+    clientPromptId: string,
+    localDate?: string,
+    target?: { targetRowId?: string; questionSubmissionId?: string },
+  ) =>
     request<DraftResponse>("/draft/prompt", {
       method: "POST",
       body: JSON.stringify({
         text,
         client_prompt_id: clientPromptId,
         local_date: localDate,
+        target_row_id: target?.targetRowId,
+        question_submission_id: target?.questionSubmissionId,
       } satisfies PromptRequest),
     }),
   addDraftRow: (row: DraftRow) =>

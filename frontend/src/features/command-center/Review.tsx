@@ -12,6 +12,7 @@ import type {
   DraftRow,
   DraftRowKind,
 } from "../../shared/types";
+import DraftQuestionPanel from "./DraftQuestionPanel";
 import {
   accountLabel,
   amountToInput,
@@ -31,11 +32,16 @@ interface ReviewProps {
   busy: boolean;
   error: string | null;
   notice: string | null;
+  saveUncertain: boolean;
   onAssign: (rowIds: string[], accountId: number) => Promise<boolean>;
   onReplace: (rowId: string, row: DraftRow) => Promise<boolean>;
   onRemove: (rowId: string) => void;
   onSave: () => void;
-  onAddDetails: (text: string) => Promise<boolean>;
+  onAddDetails: (
+    text: string,
+    target?: { targetRowId?: string; questionSubmissionId?: string },
+  ) => Promise<boolean>;
+  onChooseTarget: (rowId: string) => void;
   onBack: () => void;
   onAddManual: () => void;
   onAddAccounts: () => void;
@@ -551,11 +557,13 @@ export default function Review({
   busy,
   error,
   notice,
+  saveUncertain,
   onAssign,
   onReplace,
   onRemove,
   onSave,
   onAddDetails,
+  onChooseTarget,
   onBack,
   onAddManual,
   onAddAccounts,
@@ -567,7 +575,9 @@ export default function Review({
   const [details, setDetails] = useState("");
   const [detailsBusy, setDetailsBusy] = useState(false);
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
+  const detailsRef = useRef<HTMLTextAreaElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLElement | null>>({});
+  const question = draft.question;
 
   const groups = useMemo(
     () => groupRowsByDate(draft.rows, draft.local_date),
@@ -597,6 +607,10 @@ export default function Review({
     }
   }, [accountChoice, assignableAccounts]);
 
+  useEffect(() => {
+    setDetails("");
+  }, [question?.submission_id]);
+
   function focusRow(rowId: string) {
     requestAnimationFrame(() => rowRefs.current[rowId]?.focus());
   }
@@ -619,11 +633,24 @@ export default function Review({
     if (!details.trim() || detailsBusy) return;
     setDetailsBusy(true);
     try {
-      const ok = await onAddDetails(details);
+      const ok = await onAddDetails(details, {
+        targetRowId: question?.kind === "required_field" ? question.row_id : undefined,
+        questionSubmissionId: question?.submission_id,
+      });
       if (ok) setDetails("");
     } finally {
       setDetailsBusy(false);
     }
+  }
+
+  function correctLastRequest() {
+    const latest = prompts[prompts.length - 1];
+    if (!latest) return;
+    setDetails(latest.text);
+    requestAnimationFrame(() => {
+      detailsRef.current?.focus();
+      detailsRef.current?.select();
+    });
   }
 
   return (
@@ -638,15 +665,40 @@ export default function Review({
         </p>
       </div>
 
+      <div className="cc-draft-status" data-testid="cc-draft-status">
+        <strong>Draft only · Not posted to Ledger</strong>
+        <span>
+          {question
+            ? "Answer the question to update this draft."
+            : canSave
+              ? `Ready to post ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"} to Ledger.`
+              : "Resolve the highlighted rows, then save to Ledger."}
+        </span>
+      </div>
+
       {error && (
         <div className="cc-inline-error" role="alert">
           {error}
         </div>
       )}
-      {notice && (
+      {notice && !question && (
         <div className="cc-inline-notice" role="status">
           {notice}
         </div>
+      )}
+
+      {question && (
+        <DraftQuestionPanel
+          question={question}
+          draft={draft}
+          value={details}
+          onChange={setDetails}
+          onSubmit={() => void submitDetails()}
+          onChooseTarget={onChooseTarget}
+          busy={busy || detailsBusy}
+          inputTestId="cc-add-details"
+          submitTestId="cc-add-details-submit"
+        />
       )}
 
       <div className="cc-review-toolbar">
@@ -688,7 +740,7 @@ export default function Review({
         </div>
         <p className="cc-field-hint">
           {selected.length === 0
-            ? `${assignableRows.length} row${assignableRows.length === 1 ? "" : "s"} need an account.`
+            ? `${assignableRows.length} row${assignableRows.length === 1 ? "" : "s"} ${assignableRows.length === 1 ? "needs" : "need"} an account.`
             : `${selected.length} selected.`}
         </p>
       </div>
@@ -814,43 +866,53 @@ export default function Review({
         ))}
       </div>
 
-      <div className="cc-followup">
-        <label className="cc-field-label" htmlFor="cc-add-details-input">
-          Add details
-        </label>
-        <textarea
-          id="cc-add-details-input"
-          data-testid="cc-add-details"
-          placeholder="Add to this draft, for example: the coffee was from the HDFC card."
-          value={details}
-          rows={3}
-          onChange={(event) => setDetails(event.target.value)}
-        />
-        <button
-          className="cc-button"
-          data-testid="cc-add-details-submit"
-          type="button"
-          disabled={detailsBusy || !details.trim()}
-          onClick={() => void submitDetails()}
-        >
-          {detailsBusy ? "Adding…" : "Add details"}
-        </button>
-        <details className="cc-history" data-testid="cc-prompt-history">
-          <summary>Prompt history</summary>
-          {prompts.length === 0 ? (
-            <p>No prompts in this draft yet.</p>
-          ) : (
-            <ol>
-              {prompts.map((prompt) => (
-                <li key={`${prompt.submission_id}-${prompt.seq}`}>
-                  <span>{prompt.text}</span>
-                  <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
-                </li>
-              ))}
-            </ol>
-          )}
-        </details>
-      </div>
+      {!question && (
+        <div className="cc-followup">
+          <div className="cc-followup-heading">
+            <label className="cc-field-label" htmlFor="cc-add-details-input">
+              Add details or correct the draft
+            </label>
+            {prompts.length > 0 && (
+              <button className="text-button" type="button" onClick={correctLastRequest}>
+                Correct last request
+              </button>
+            )}
+          </div>
+          <textarea
+            id="cc-add-details-input"
+            ref={detailsRef}
+            data-testid="cc-add-details"
+            placeholder="For example: the coffee was from the HDFC card."
+            value={details}
+            rows={3}
+            onChange={(event) => setDetails(event.target.value)}
+          />
+          <button
+            className="primary-button cc-followup-submit"
+            data-testid="cc-add-details-submit"
+            type="button"
+            disabled={busy || detailsBusy || !details.trim()}
+            onClick={() => void submitDetails()}
+          >
+            {busy || detailsBusy ? "Updating…" : "Update draft"}
+          </button>
+          <details className="cc-history" data-testid="cc-prompt-history">
+            <summary>Prompt history</summary>
+            {prompts.length === 0 ? (
+              <p>No prompts in this draft yet.</p>
+            ) : (
+              <ol>
+                {prompts.map((prompt) => (
+                  <li key={`${prompt.submission_id}-${prompt.seq}`}>
+                    <span>{prompt.text}</span>
+                    <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </details>
+        </div>
+      )}
 
       <div className="cc-save-bar">
         <button
@@ -860,7 +922,11 @@ export default function Review({
           disabled={!canSave}
           onClick={onSave}
         >
-          Save{draft.rows.length > 0 ? ` ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"}` : ""}
+          {busy
+            ? "Saving…"
+            : saveUncertain
+              ? "Retry Save to Ledger"
+              : `Save to Ledger${draft.rows.length > 0 ? ` · ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"}` : ""}`}
         </button>
         <button className="cc-button cc-discard" type="button" onClick={onDiscard}>
           Discard draft

@@ -431,6 +431,27 @@ export interface DraftPrompt {
   created_at: string;
 }
 
+export type DraftQuestionKind = "required_field" | "target" | "clarification";
+export type DraftQuestionField = "account" | "amount" | "date" | "description" | "balance";
+
+export interface DraftQuestionTarget {
+  row_id: string;
+  label: string;
+  amount_minor?: number | null;
+  account_name?: string | null;
+}
+
+export interface DraftQuestion {
+  submission_id: string;
+  kind: DraftQuestionKind;
+  field?: DraftQuestionField;
+  text: string;
+  context?: string;
+  row_id?: string;
+  targets?: DraftQuestionTarget[];
+  pending_text?: string;
+}
+
 export interface Draft {
   member_id: number;
   revision: number;
@@ -438,18 +459,22 @@ export interface Draft {
   updated_at: string;
   rows: DraftRow[];
   prompts: DraftPrompt[];
+  question?: DraftQuestion;
 }
 
 export interface PromptRequest {
   text: string;
   client_prompt_id: string;
   local_date?: string;
+  target_row_id?: string;
+  question_submission_id?: string;
 }
 
 export interface DraftResponse {
   draft: Draft;
   message?: string;
   clarification?: string;
+  question?: DraftQuestion;
 }
 
 export interface SaveReceipt {
