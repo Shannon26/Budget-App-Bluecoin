@@ -443,8 +443,9 @@ isolated household Playwright tests** pass. The browser guard reports zero unexp
 4xx/5xx responses; deliberately exercised error paths are explicitly allowlisted. Each single-member
 spec and each household test starts against its own disposable SQLite database, with no production
 reset endpoint. The former shared-database ordering failures are eliminated rather than accepted.
-Live OpenRouter and real Android keyboard/dictation checks remain unverified because their external
-prerequisites are absent; see [`docs/command-center-profile-acceptance.md`](docs/command-center-profile-acceptance.md).
+One sanctioned live OpenRouter smoke passed through the normal UI with exact reopened cost
+`0.00012084 USD`; real Android keyboard/dictation remains deferred and unverified. See
+[`docs/command-center-profile-acceptance.md`](docs/command-center-profile-acceptance.md).
 
 Historical baseline verified on 2026-11-26:
 

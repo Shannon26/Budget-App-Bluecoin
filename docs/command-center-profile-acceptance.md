@@ -28,8 +28,10 @@ renumber, or reassign the baseline numeric items.
   visibility and persisted ownership.
 - Stale exact assertions (`Moving…`, broad Reconciled checkbox matching, and exact destination option
   text) were repaired without weakening the behavior checks.
-- Live OpenRouter and physical/emulated Android keyboard/dictation evidence is not claimed. Both
-  external prerequisites were absent at acceptance time.
+- One sanctioned live OpenRouter smoke passed on 2026-11-29 through the normal browser UI. The
+  exact parser accepted the dotenv-provided key, one Prepare click produced one proposal row, and
+  reopened member usage retained the exact reported cost `0.00012084 USD`. Physical/emulated Android
+  keyboard/dictation remains deferred and unverified.
 
 ## Label scope determination
 
@@ -87,13 +89,13 @@ overbroad draft-label addition. Draft pending/amount/balance/receipt/reopen beha
 | P2.3 line 206 | Non-owned/cross-member details hide Edit/Duplicate/Reconcile/Delete; eligible recipient sees Reverse transfer | `tests::scoping::state_ledger_and_reports_scope_values_to_the_selected_member`; household Ledger and TransferReview reversal E2E | `fbd85bb`, `ae54637` | Verified |
 | P2.3 line 207 | EntryEditor account pickers are writable-only | `EntryEditor.tsx` filter plus household read-only/edit E2E | `fbd85bb` | Verified |
 | Audit table lines 69–74 | Review, RowEditor, aliases, atomic receipt, transfer review and Accounts baseline gaps | Mapped in the P1.1–P1.4 and P2 rows above; Rust and isolated browser suites pass | `85318c3`–`ae54637` | Verified |
-| Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites | `68ff42b`–`ae54637` | Mock/local verified; live provider pending below |
+| Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites; one sanctioned live UI smoke | `68ff42b`–`ae54637` | Verified; Android remains pending |
 | §2 line 29 | Mobile/desktop parity, accessible keyboard/focus behavior | Existing keyboard/focus/navigation Playwright tests; historical 390×844 no-overflow observation | `36d3955`, `ae54637` | Partial: real soft keyboard/dictation pending |
-| §2 line 30 | OpenRouter allowlist/privacy and exact decimal member cost accounting | `tests::assistant::assistant_context_is_an_explicit_allowlist_without_private_transcript`; six `tests::assistant_usage` tests; `formatUsd` unit test | `4916ca7`, `247488a` | Mock verified; live provider pending below |
+| §2 line 30 | OpenRouter allowlist/privacy and exact decimal member cost accounting | `tests::assistant::assistant_context_is_an_explicit_allowlist_without_private_transcript`; six `tests::assistant_usage` tests; `formatUsd` unit test; one live UI smoke with exact persisted/API/UI cost `0.00012084 USD` | `4916ca7`, `247488a` | Verified |
 | P3.1 line 220 | Integrated two-member token/profile, private state, direct/draft requests, approval/reversal, scope, Budgets, filters/preferences, real assignment review and read-only controls | `./frontend/scripts/household-e2e.sh` — 12/12; `./frontend/scripts/e2e.sh` — 48/48 | `ae54637`, `7fd175c` | Verified |
-| P3.1 line 221 | One sanctioned live synthetic OpenRouter UI call and exact usage cost after reopen | Not run: no sanctioned test credential injected; no `.env` read | — | Unverified external gate |
+| P3.1 line 221 | One sanctioned live synthetic OpenRouter UI call and exact usage cost after reopen | One normal UI Prepare click; one provider POST; one accepted proposal row; generation present; pinned model/provider; exact reopened cost `0.00012084 USD`; Member B usage remained zero | — | Verified |
 | P3.1 line 222; audit line 80 | Real keyboard visibility, last-row scroll and OS dictation on phone/emulator | Not run: REA/Android tooling and device environment absent | — | Unverified external gate |
-| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below | `5456e39`, `ae54637`, `7fd175c` | Local criteria pass; two external gates pending |
+| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below; live OpenRouter smoke passed | `5456e39`, `ae54637`, `7fd175c` | Local and live-provider criteria pass; Android pending |
 
 ## Final local gate
 
@@ -110,6 +112,28 @@ overbroad draft-label addition. Draft pending/amount/balance/receipt/reopen beha
 The Playwright auto fixture records browser API responses with status `>=400`. Tests explicitly mark
 deliberately exercised failures through `allowApiError`; the final runs reported **zero unexpected
 API 4xx/5xx responses**. Direct API fixture assertions separately require successful responses.
+
+## Live OpenRouter smoke evidence
+
+Sanitized observations from the single authorized run:
+
+- Exact parser preflight: supported key present after normal backend dotenv parsing; mode `openrouter`;
+  pinned model `deepseek/deepseek-v4.1-flash-1017`; default OpenRouter endpoint.
+- Normal browser entry point: token/profile sign-in, synthetic household account, one composer Prepare
+  click, one `/api/draft/prompt` request, one provider POST, no retry and no provider fallback.
+- Acceptance: one reviewed proposal row.
+- Persisted metadata: one completed attempt, generation identifier present, pinned model/provider,
+  reported cost `0.00012084`.
+- Reopened Member A UI and read-only API both showed exact cost `0.00012084 USD`, one completed
+  response and one reported cost. A second Member A reopen matched. Member B showed `0 USD` and no
+  reported usage.
+- Browser API guard: no unexpected 4xx/5xx responses.
+
+No raw provider payload, authorization header, credential value, generation identifier, trace, or
+unrelated local data was printed or retained. No second billable request or provider metadata lookup
+was made. The exact string above is the app's persisted provider-reported cost matched across
+SQLite/API/UI; an independent provider-side metadata comparison was not performed because it was not
+needed to close the authorized one-call smoke and could require additional access or requests.
 
 ## Assignment Review browser attestation
 
@@ -135,15 +159,13 @@ were read or printed.
 | --- | --- | --- |
 | Android tools | `command -v adb`; `ANDROID_HOME`/`ANDROID_SDK_ROOT` presence | `adb=absent`; `android_sdk_env=absent` |
 | REA read-only device list | `node /home/sujwalshannondmello/.local/share/rea/6.10.1/node_modules/rea-agents/scripts/rea.mjs list-adb-devices --json` | `capability_unavailable`; selected `adb` binary missing (`ENOENT`) |
-| Test-only OpenRouter injection | `OPENROUTER_API_KEY` and `PAISA_ASSISTANT_MODE` presence | Both absent from the current environment |
+| Test-only OpenRouter injection | Exact backend parser/mode probe, presence-only | Process environment key absent; `backend/.env` present; exact parser accepted a non-empty supported key and selected `openrouter` with the pinned model/default endpoint |
+| Live OpenRouter smoke | Normal browser UI, one Prepare click, read-only persisted/API/UI checks | One provider POST, one accepted proposal row, generation present, exact reopened cost `0.00012084 USD`, Member B usage zero, no unexpected API errors |
 
-Required to close the remaining gates:
+Required to close the remaining gate:
 
 1. An authorized Android SDK/adb installation plus a connected physical device or emulator where the
    disposable app can be installed and exercised for soft-keyboard visibility, last-row scroll and
    OS dictation.
-2. A sanctioned test-only OpenRouter credential injected into the backend environment and approval
-   for at most one synthetic billable prompt through the normal UI, followed by exact member usage
-   history verification after reopen.
 
-No live provider call or Android execution was attempted without those prerequisites.
+No Android execution was attempted. The live provider smoke used one authorized request and no retry.
