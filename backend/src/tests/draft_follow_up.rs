@@ -139,7 +139,7 @@ async fn exact_first_use_progression_keeps_one_stable_row_and_posts_only_on_save
 #[tokio::test]
 async fn equivalent_answers_and_corrections_use_the_same_edit_contract() {
     let (app, _pool, _directory) = setup_stub().await;
-    let account = create_account(&app, "Cash", 100000).await;
+    let account = create_account(&app, "Primary Cash", 100000).await;
     let prepared = prompt(&app, "equivalent-1", "I spent ₹250.").await;
     let row_id = rows(&prepared)[0]["row_id"].as_str().unwrap().to_string();
 

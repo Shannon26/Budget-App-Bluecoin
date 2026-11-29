@@ -1493,10 +1493,51 @@ impl Store {
         if normalized.split_whitespace().any(|word| word == "not") {
             return None;
         }
-        let mut matches = choices
+        let answer_token = normalized
+            .split_whitespace()
+            .filter(|word| {
+                !matches!(
+                    *word,
+                    "paid"
+                        | "pay"
+                        | "from"
+                        | "use"
+                        | "using"
+                        | "account"
+                        | "card"
+                        | "the"
+                        | "a"
+                        | "an"
+                        | "one"
+                        | "please"
+                        | "it"
+                        | "was"
+                        | "is"
+                        | "by"
+                        | "with"
+                        | "to"
+                        | "for"
+                )
+            })
+            .filter(|word| word.chars().count() >= 3)
+            .last();
+        let phrase_matches = choices
             .iter()
-            .filter(|choice| contains_phrase(&normalized, &choice.name))
+            .filter(|choice| {
+                contains_phrase(&normalized, &choice.name)
+                    || contains_phrase(&choice.name, &normalized)
+            })
             .collect::<Vec<_>>();
+        let mut matches = if phrase_matches.is_empty() {
+            choices
+                .iter()
+                .filter(|choice| {
+                    answer_token.is_some_and(|token| contains_phrase(&choice.name, token))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            phrase_matches
+        };
         matches.sort_by_key(|choice| choice.target_key());
         matches.dedup_by(|left, right| left.target_key() == right.target_key());
         if matches.len() != 1 {
