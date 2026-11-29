@@ -91,6 +91,8 @@
 }
 
 .cc-draft-status span {
+  display: block;
+  margin-top: 3px;
   color: #6d8077;
 }
 
