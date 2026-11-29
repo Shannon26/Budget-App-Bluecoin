@@ -729,9 +729,9 @@ impl Store {
         };
         let text = match field {
             DraftQuestionField::Account => match row.kind {
-                DraftRowKind::Expense => format!("Which account paid for “{}”?", row.name),
-                DraftRowKind::Income => format!("Which account received “{}”?", row.name),
-                DraftRowKind::Transfer => format!("Which account sent “{}”?", row.name),
+                DraftRowKind::Expense => "Which account did you pay from?".to_string(),
+                DraftRowKind::Income => "Which account did you receive it in?".to_string(),
+                DraftRowKind::Transfer => "Which account did you send it from?".to_string(),
                 DraftRowKind::NewAccount => "Which account do you mean?".to_string(),
             },
             DraftQuestionField::Amount => format!("What was the amount for “{}”?", row.name),
@@ -2078,6 +2078,12 @@ impl Store {
         if draft.revision != revision {
             return Err(AppError::BadRequest(
                 "draft changed; review again".to_string(),
+            ));
+        }
+        if draft.question.is_some() {
+            return Err(AppError::BadRequest(
+                "draft has an unresolved question; answer it or edit the draft manually before saving"
+                    .to_string(),
             ));
         }
 

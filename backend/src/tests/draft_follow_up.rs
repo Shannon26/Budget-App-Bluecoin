@@ -95,7 +95,7 @@ async fn exact_first_use_progression_keeps_one_stable_row_and_posts_only_on_save
     assert_eq!(prepared["question"]["row_id"], row_id);
     assert_eq!(
         prepared["question"]["text"],
-        "Which account paid for “I spent”?"
+        "Which account did you pay from?"
     );
     assert_eq!(prepared["question"]["context"], "I spent · ₹250.00");
     assert_eq!(state(&app).await["totals"]["expense_minor"], 0);
@@ -274,6 +274,61 @@ async fn ambiguous_correction_waits_for_a_safe_target_and_preserves_other_rows()
     assert_eq!(row(&targeted, "manual-coffee")["amount_minor"], 6000);
     assert_eq!(row(&targeted, "manual-coffee")["account_id"], hdfc);
     assert_eq!(state(&app).await["totals"]["expense_minor"], 0);
+}
+
+#[tokio::test]
+async fn active_question_blocks_save_until_answered_or_manually_resolved() {
+    let (app, _pool, _directory) = setup_stub().await;
+    let account = create_account(&app, "Checking", 100000).await;
+    seed_row(&app, "guard-lunch", "Lunch", 25000, Some(account)).await;
+    seed_row(&app, "guard-coffee", "Coffee", 8000, Some(account)).await;
+    let ambiguous = prompt(&app, "guard-question", "Actually, make that ₹200.").await;
+    assert_eq!(ambiguous["question"]["kind"], "target");
+    let revision = ambiguous["draft"]["revision"].as_i64().unwrap();
+
+    let (status, blocked) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": revision }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blocked}");
+    assert!(blocked["error"]
+        .as_str()
+        .unwrap()
+        .contains("unresolved question"));
+    assert_eq!(state(&app).await["totals"]["expense_minor"], 0);
+
+    let (status, manual) = send_json(
+        &app,
+        "PUT",
+        "/api/draft/rows/guard-lunch",
+        json!({
+            "row_id": "guard-lunch",
+            "kind": "expense",
+            "name": "Lunch",
+            "amount_minor": 25000,
+            "date": "2026-11-29",
+            "account_id": account,
+            "note": "manual recovery",
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{manual}");
+    assert!(manual["question"].is_null());
+
+    let (status, receipt) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": manual["revision"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["entry_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(state(&app).await["totals"]["expense_minor"], 33000);
 }
 
 #[tokio::test]
