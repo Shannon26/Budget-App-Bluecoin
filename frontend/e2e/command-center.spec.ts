@@ -1,4 +1,4 @@
-import { allowApiError, expect, test, type APIRequestContext } from "./support/test";
+import { allowApiError, expect, test, type APIRequestContext, type Page } from "./support/test";
 
 function localDateValue(): string {
   const date = new Date();
@@ -64,6 +64,39 @@ async function createAccount(request: APIRequestContext, name: string): Promise<
   });
   expect(response.ok()).toBeTruthy();
   return (await response.json()).id as number;
+}
+
+/** Verify the complete phone action, including a real hit at its lowest visible edge. */
+async function expectPhoneQuestionActionUnobstructed(page: Page, actionTestId: string) {
+  const action = page.getByTestId(actionTestId);
+  await action.scrollIntoViewIfNeeded();
+  await expect(action).toBeInViewport({ ratio: 1 });
+
+  const actionBox = await action.boundingBox();
+  const questionBox = await page.getByTestId("cc-question").boundingBox();
+  const footerBox = await page.locator(".cc-save-bar").boundingBox();
+  const viewport = page.viewportSize();
+  expect(viewport).toEqual({ width: 393, height: 510 });
+  if (!actionBox || !questionBox || !footerBox || !viewport) {
+    throw new Error("Question layout boxes unavailable");
+  }
+
+  expect(actionBox.x).toBeGreaterThanOrEqual(0);
+  expect(actionBox.y).toBeGreaterThanOrEqual(0);
+  expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(viewport.width);
+  expect(actionBox.y + actionBox.height).toBeLessThanOrEqual(viewport.height);
+  expect(questionBox.y + questionBox.height).toBeLessThanOrEqual(footerBox.y);
+  expect(
+    await page.locator(".cc-save-bar").evaluate((footer) => getComputedStyle(footer).position),
+  ).toBe("static");
+
+  const point = { x: actionBox.x + actionBox.width / 2, y: actionBox.y + actionBox.height - 1 };
+  const hitTestId = await page.evaluate(
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("data-testid"),
+    point,
+  );
+  expect(hitTestId).toBe(actionTestId);
+  return point;
 }
 
 test.beforeEach(async ({ request }) => {
@@ -368,72 +401,119 @@ test("account-only receipts open the created account history", async ({ page }) 
   await expect(page.getByTestId("ledger-batch-banner")).toHaveCount(0);
 });
 
-test("first-use question, account answer, and correction update one draft row", async ({
-  page,
-  request,
-}) => {
-  const accountId = await createAccount(request, `First-use HDFC ${Date.now()}`);
-  const ledgerBefore = (await (await request.get("/api/ledger")).json()).total_count as number;
-  await page.goto("/");
-  await expect(page.getByTestId("cc-ledger-status")).toContainText("Nothing is posted to Ledger");
-  await page.getByTestId("cc-composer").fill("I spent ₹250.");
-  await page.getByRole("button", { name: "Prepare draft", exact: true }).click();
+test.describe("phone draft question layout", () => {
+  test.use({ hasTouch: true });
 
-  await expect(page.getByTestId("cc-question")).toContainText(
-    "Which account did you pay from?",
-  );
-  await expect(page.getByTestId("cc-question-account").filter({ hasText: "HDFC" })).toBeVisible();
-  await expect(page.getByTestId("cc-question-context")).toContainText("I spent ₹250.");
-  await expect(page.getByTestId("cc-question-context")).toContainText("₹250.00");
-  await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
-  await expect(page.getByTestId("cc-save")).toBeDisabled();
+  test("first-use question, account answer, and correction update one draft row", async ({
+    page,
+    request,
+  }) => {
+    const accountId = await createAccount(request, `First-use HDFC ${Date.now()}`);
+    const ledgerBefore = (await (await request.get("/api/ledger")).json()).total_count as number;
+    await page.setViewportSize({ width: 393, height: 510 });
+    await page.goto("/");
+    await expect(page.getByTestId("cc-ledger-status")).toContainText("Nothing is posted to Ledger");
+    await page.getByTestId("cc-composer").fill("I spent ₹250.");
+    await page.getByRole("button", { name: "Prepare draft", exact: true }).click();
 
-  await page.reload();
-  await page.getByTestId("cc-continue-draft").click();
-  await expect(page.getByTestId("cc-question")).toContainText(
-    "Which account did you pay from?",
-  );
-  const before = await (await request.get("/api/draft")).json();
-  const rowId = before.rows[0].row_id as string;
+    await expect(page.getByTestId("cc-question")).toContainText(
+      "Which account did you pay from?",
+    );
+    await expect(page.getByTestId("cc-question-account").filter({ hasText: "HDFC" })).toBeVisible();
+    await expect(page.getByTestId("cc-question-context")).toContainText("I spent ₹250.");
+    await expect(page.getByTestId("cc-question-context")).toContainText("₹250.00");
+    await expect(page.getByTestId("cc-review-row")).toHaveCount(1);
+    await expect(page.getByTestId("cc-save")).toBeDisabled();
+    await expect(page.getByTestId("cc-save")).toContainText("Save unavailable");
 
-  await page.getByTestId("cc-add-details").fill("HDFC");
-  await page.getByTestId("cc-add-details-submit").click();
-  await expect(page.getByTestId("cc-question")).toHaveCount(0);
-  await expect(page.getByTestId("cc-review-row")).toContainText("₹250.00");
-  let current = await (await request.get("/api/draft")).json();
-  expect(current.rows).toHaveLength(1);
-  expect(current.rows[0]).toMatchObject({
-    row_id: rowId,
-    amount_minor: 25000,
-    account_id: accountId,
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.locator(".cc-save-bar")).toHaveCSS("position", "sticky");
+    await page.setViewportSize({ width: 393, height: 510 });
+    await page.reload();
+    await page.getByTestId("cc-continue-draft").click();
+    await expect(page.getByTestId("cc-question")).toContainText(
+      "Which account did you pay from?",
+    );
+    const before = await (await request.get("/api/draft")).json();
+    const rowId = before.rows[0].row_id as string;
+
+    const reply = page.getByTestId("cc-add-details");
+    await reply.fill("HDFC");
+    const context = page.getByTestId("cc-question-context");
+    await context.scrollIntoViewIfNeeded();
+    await expect(context).toBeInViewport();
+    await reply.scrollIntoViewIfNeeded();
+    await expect(reply).toBeFocused();
+    await expect(reply).toHaveValue("HDFC");
+    await expect(reply).toBeInViewport();
+    await expectPhoneQuestionActionUnobstructed(page, "cc-add-details-submit");
+    if (process.env.PAISA_E2E_PHONE_SCREENSHOT) {
+      await page.screenshot({ path: process.env.PAISA_E2E_PHONE_SCREENSHOT });
+    }
+
+    const discard = page.getByRole("button", { name: "Discard draft", exact: true });
+    await discard.scrollIntoViewIfNeeded();
+    await expect(discard).toBeEnabled();
+    await expect(discard).toBeInViewport({ ratio: 1 });
+    const discardBox = await discard.boundingBox();
+    if (!discardBox) throw new Error("Discard layout box unavailable");
+    expect(
+      await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.textContent?.trim(),
+        { x: discardBox.x + discardBox.width / 2, y: discardBox.y + discardBox.height / 2 },
+      ),
+    ).toBe("Discard draft");
+
+    await page.getByTestId("cc-question").evaluate((question) => {
+      question.scrollIntoView({ block: "start" });
+    });
+    await reply.focus();
+    await expect(reply).toBeFocused();
+    const tapPoint = await expectPhoneQuestionActionUnobstructed(page, "cc-add-details-submit");
+    await page.touchscreen.tap(tapPoint.x, tapPoint.y);
+
+    await expect(page.getByTestId("cc-question")).toHaveCount(0);
+    await expect(page.getByTestId("cc-review-row")).toContainText("HDFC");
+    await expect(page.getByTestId("cc-review-row")).toContainText("₹250.00");
+    await expect(page.getByTestId("cc-save")).toBeEnabled();
+    await expect(page.getByTestId("cc-save")).toContainText("Save to Ledger");
+    await expect(page.locator(".cc-save-bar")).toHaveCSS("position", "sticky");
+    let current = await (await request.get("/api/draft")).json();
+    expect(current.rows).toHaveLength(1);
+    expect(current.rows[0]).toMatchObject({
+      row_id: rowId,
+      amount_minor: 25000,
+      account_id: accountId,
+    });
+    expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore);
+
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
+    await page.getByTestId("cc-add-details-submit").click();
+    await expect(page.getByTestId("cc-review-row")).toContainText("₹200.00");
+    await expect(page.getByTestId("cc-correct-request")).toBeVisible();
+    current = await (await request.get("/api/draft")).json();
+    expect(current.rows).toHaveLength(1);
+    expect(current.rows[0]).toMatchObject({
+      row_id: rowId,
+      amount_minor: 20000,
+      account_id: accountId,
+    });
+    expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore);
+
+    await page.getByTestId("cc-save").click();
+    await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
+    await expect(page.getByTestId("cc-receipt-items")).toContainText("I spent");
+    await expect(page.getByTestId("cc-receipt-items")).toContainText("₹200.00");
+    expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore + 1);
+
+    await page.getByRole("button", { name: "Start another request", exact: true }).click();
+    await expect(page.getByTestId("cc-composer")).toHaveValue("");
+    await expect(page.getByTestId("cc-receipt")).toHaveCount(0);
+    await expect(page.getByTestId("cc-question")).toHaveCount(0);
+    await expect(page.getByTestId("cc-continue-draft")).toHaveCount(0);
+    await expect(page.locator(".message-success")).toHaveCount(0);
   });
-
-  await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
-  await page.getByTestId("cc-add-details-submit").click();
-  await expect(page.getByTestId("cc-review-row")).toContainText("₹200.00");
-  await expect(page.getByTestId("cc-correct-request")).toBeVisible();
-  current = await (await request.get("/api/draft")).json();
-  expect(current.rows).toHaveLength(1);
-  expect(current.rows[0]).toMatchObject({
-    row_id: rowId,
-    amount_minor: 20000,
-    account_id: accountId,
-  });
-  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore);
-
-  await expect(page.getByTestId("cc-save")).toBeEnabled();
-  await page.getByTestId("cc-save").click();
-  await expect(page.getByTestId("cc-receipt-saved")).toContainText("1 entry");
-  await expect(page.getByTestId("cc-receipt-items")).toContainText("I spent");
-  await expect(page.getByTestId("cc-receipt-items")).toContainText("₹200.00");
-  expect((await (await request.get("/api/ledger")).json()).total_count).toBe(ledgerBefore + 1);
-
-  await page.getByRole("button", { name: "Start another request", exact: true }).click();
-  await expect(page.getByTestId("cc-composer")).toHaveValue("");
-  await expect(page.getByTestId("cc-receipt")).toHaveCount(0);
-  await expect(page.getByTestId("cc-question")).toHaveCount(0);
-  await expect(page.getByTestId("cc-continue-draft")).toHaveCount(0);
-  await expect(page.locator(".message-success")).toHaveCount(0);
 });
 
 test("required account question offers Add accounts when none are eligible", async ({ page, request }) => {
@@ -493,8 +573,22 @@ test("target choices wait for an explicit item and retain the correction", async
   let current = await (await request.get("/api/draft")).json();
   expect(current.rows.map((row: { amount_minor: number }) => row.amount_minor)).toEqual([25000, 8000]);
 
+  await page.setViewportSize({ width: 393, height: 510 });
+  const reply = page.getByTestId("cc-add-details");
+  await reply.fill("the lunch one");
+  await expect(reply).toBeFocused();
+  await expectPhoneQuestionActionUnobstructed(page, "cc-add-details-submit");
+  await expect(page.getByTestId("cc-question-target")).toHaveCount(2);
+  await expect(page.getByTestId("cc-save")).toBeDisabled();
+  await page.getByTestId("cc-save").evaluate((button: HTMLButtonElement) => button.click());
+  current = await (await request.get("/api/draft")).json();
+  expect(current.rows.map((row: { amount_minor: number }) => row.amount_minor)).toEqual([25000, 8000]);
+
+  await page.setViewportSize({ width: 393, height: 852 });
   await page.getByTestId("cc-question-target").first().click();
   await expect(page.getByTestId("cc-question")).toHaveCount(0);
+  await expect(page.getByTestId("cc-save")).toBeEnabled();
+  await expect(page.locator(".cc-save-bar")).toHaveCSS("position", "sticky");
   current = await (await request.get("/api/draft")).json();
   expect(current.rows).toHaveLength(2);
   expect(current.rows.find((row: { row_id: string }) => row.row_id === "choice-lunch")).toMatchObject({

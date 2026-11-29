@@ -656,7 +656,10 @@ export default function Review({
   }
 
   return (
-    <section className="cc-shell cc-review" data-testid="cc-review">
+    <section
+      className={`cc-shell cc-review${question ? " cc-review-has-question" : ""}`}
+      data-testid="cc-review"
+    >
       <div className="cc-page-heading cc-review-heading">
         <button className="cc-back text-button" type="button" onClick={onBack}>
           ← Command Center

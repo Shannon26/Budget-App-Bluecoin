@@ -199,6 +199,11 @@
     padding: 0 10px;
   }
 
+  /* Let question controls scroll above the footer instead of underneath a pinned bar. */
+  .cc-review-has-question .cc-save-bar {
+    position: static;
+  }
+
   .cc-account-list {
     grid-template-columns: 1fr;
   }
