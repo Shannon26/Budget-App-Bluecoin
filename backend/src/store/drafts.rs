@@ -1690,7 +1690,10 @@ impl Store {
                     request.target_row_id.as_deref(),
                 );
                 if selected.len() == 1
-                    && (specific || (candidates.len() == 1 && request.target_row_id.is_none()))
+                    && (specific
+                        || (candidates.len() == 1
+                            && request.target_row_id.is_none()
+                            && hint.ordinal.is_none()))
                 {
                     let row = candidates
                         .iter()
@@ -1815,7 +1818,10 @@ impl Store {
                 request.target_row_id.as_deref(),
             );
             if selected.len() == 1
-                && (specific || (activity_rows.len() == 1 && request.target_row_id.is_none()))
+                && (specific
+                    || (activity_rows.len() == 1
+                        && request.target_row_id.is_none()
+                        && correction.target.ordinal.is_none()))
             {
                 if let Some(row) = activity_rows
                     .iter()
@@ -1871,7 +1877,10 @@ impl Store {
                     request.target_row_id.as_deref(),
                 );
                 if selected.len() == 1
-                    && (specific || (unresolved.len() == 1 && request.target_row_id.is_none()))
+                    && (specific
+                        || (unresolved.len() == 1
+                            && request.target_row_id.is_none()
+                            && hint.ordinal.is_none()))
                 {
                     if let Some(row) = unresolved
                         .iter()

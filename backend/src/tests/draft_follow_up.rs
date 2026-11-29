@@ -159,6 +159,46 @@ async fn equivalent_answers_and_corrections_use_the_same_edit_contract() {
 }
 
 #[tokio::test]
+async fn invalid_explicit_targets_never_fall_back_to_the_only_row() {
+    let (app, _pool, _directory) = setup_stub().await;
+    let account = create_account(&app, "Checking", 100000).await;
+    seed_row(&app, "only-row", "Lunch", 25000, Some(account)).await;
+
+    let (status, stale) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Actually, make that ₹200.",
+            "client_prompt_id": "stale-only-target",
+            "target_row_id": "missing-row",
+            "local_date": "2026-11-29"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stale}");
+    assert_eq!(row(&stale, "only-row")["amount_minor"], 25000);
+    assert_eq!(stale["question"]["kind"], "target");
+
+    let (status, _) = send_json(&app, "POST", "/api/draft/discard", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    seed_row(&app, "only-row", "Lunch", 25000, Some(account)).await;
+
+    let out_of_range = prompt(&app, "ordinal-only-target", "make the second one ₹200").await;
+    assert_eq!(row(&out_of_range, "only-row")["amount_minor"], 25000);
+    assert_eq!(out_of_range["question"]["kind"], "target");
+    assert_eq!(
+        out_of_range["question"]["pending_text"],
+        "make the second one ₹200"
+    );
+
+    let chosen = prompt(&app, "ordinal-only-choice", "first").await;
+    assert_eq!(row(&chosen, "only-row")["amount_minor"], 20000);
+    assert_eq!(row(&chosen, "only-row")["account_id"], account);
+    assert!(chosen["question"].is_null());
+}
+
+#[tokio::test]
 async fn ambiguous_correction_waits_for_a_safe_target_and_preserves_other_rows() {
     let (app, _pool, _directory) = setup_stub().await;
     let account = create_account(&app, "Checking", 100000).await;
