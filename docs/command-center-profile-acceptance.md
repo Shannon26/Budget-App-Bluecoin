@@ -30,8 +30,9 @@ renumber, or reassign the baseline numeric items.
   text) were repaired without weakening the behavior checks.
 - One sanctioned live OpenRouter smoke passed on 2026-11-29 through the normal browser UI. The
   exact parser accepted the dotenv-provided key, one Prepare click produced one proposal row, and
-  reopened member usage retained the exact reported cost `0.00012084 USD`. Physical/emulated Android
-  keyboard/dictation remains deferred and unverified.
+  reopened member usage retained the exact reported cost `0.00012084 USD`. Physical Android
+  keyboard-open layout, 25-row Review/editor reachability, and Save round trip are now verified;
+  OS dictation remains unverified after the bounded local acoustic attempts recorded below.
 
 ## Label scope determination
 
@@ -89,13 +90,13 @@ overbroad draft-label addition. Draft pending/amount/balance/receipt/reopen beha
 | P2.3 line 206 | Non-owned/cross-member details hide Edit/Duplicate/Reconcile/Delete; eligible recipient sees Reverse transfer | `tests::scoping::state_ledger_and_reports_scope_values_to_the_selected_member`; household Ledger and TransferReview reversal E2E | `fbd85bb`, `ae54637` | Verified |
 | P2.3 line 207 | EntryEditor account pickers are writable-only | `EntryEditor.tsx` filter plus household read-only/edit E2E | `fbd85bb` | Verified |
 | Audit table lines 69–74 | Review, RowEditor, aliases, atomic receipt, transfer review and Accounts baseline gaps | Mapped in the P1.1–P1.4 and P2 rows above; Rust and isolated browser suites pass | `85318c3`–`ae54637` | Verified |
-| Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites; one sanctioned live UI smoke | `68ff42b`–`ae54637` | Verified; Android remains pending |
-| §2 line 29 | Mobile/desktop parity, accessible keyboard/focus behavior | Existing keyboard/focus/navigation Playwright tests; historical 390×844 no-overflow observation | `36d3955`, `ae54637` | Partial: real soft keyboard/dictation pending |
+| Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites; one sanctioned live UI smoke | `68ff42b`–`ae54637` | Verified; Android dictation remains pending |
+| §2 line 29 | Mobile/desktop parity, accessible keyboard/focus behavior | Existing keyboard/focus/navigation Playwright tests; physical Chrome keyboard-open composer/Prepare and 25-row Review/Save evidence below | `36d3955`, `ae54637` | Verified for real soft-keyboard layout; OS dictation pending |
 | §2 line 30 | OpenRouter allowlist/privacy and exact decimal member cost accounting | `tests::assistant::assistant_context_is_an_explicit_allowlist_without_private_transcript`; six `tests::assistant_usage` tests; `formatUsd` unit test; one live UI smoke with exact persisted/API/UI cost `0.00012084 USD` | `4916ca7`, `247488a` | Verified |
 | P3.1 line 220 | Integrated two-member token/profile, private state, direct/draft requests, approval/reversal, scope, Budgets, filters/preferences, real assignment review and read-only controls | `./frontend/scripts/household-e2e.sh` — 12/12; `./frontend/scripts/e2e.sh` — 48/48 | `ae54637`, `7fd175c` | Verified |
 | P3.1 line 221 | One sanctioned live synthetic OpenRouter UI call and exact usage cost after reopen | One normal UI Prepare click; one provider POST; one accepted proposal row; generation present; pinned model/provider; exact reopened cost `0.00012084 USD`; Member B usage remained zero | — | Verified |
-| P3.1 line 222; audit line 80 | Real keyboard visibility, last-row scroll and OS dictation on phone/emulator | Not run: REA/Android tooling and device environment absent | — | Unverified external gate |
-| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below; live OpenRouter smoke passed | `5456e39`, `ae54637`, `7fd175c` | Local and live-provider criteria pass; Android pending |
+| P3.1 line 222; audit line 80 | Real keyboard visibility, last-row scroll and OS dictation on phone/emulator | Physical Chrome: visualViewport `423.53×843.14` → `423.53×532.16`; Prepare visible at `y=471.40–521.40`; 25-row Review reached the last editor with Save row `y=523.71–568.71` above pinned Save `y=781.14–833.14`; row PUT and draft POST returned 200 and the receipt showed 25 entries. OS dictation produced no transcript in the authorized local acoustic attempts. | — | Keyboard/layout/Save verified; OS dictation unverified |
+| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below; live OpenRouter smoke passed; physical Android layout/Save passed with zero unexpected API 4xx/5xx responses | `5456e39`, `ae54637`, `7fd175c` | Local/live-provider/Android layout criteria pass; OS dictation pending |
 
 ## Final local gate
 
@@ -107,11 +108,42 @@ overbroad draft-label addition. Draft pending/amount/balance/receipt/reopen beha
 | `npm run build` | TypeScript and production build pass | Passed |
 | `./frontend/scripts/e2e.sh` | Every single-member spec passes in isolation | **48 passed** across 8 specs |
 | `./frontend/scripts/household-e2e.sh` | Every household scenario passes in isolation | **12 passed** |
+| Physical Android Chrome keyboard/Review/Save check | Real device, disposable SQLite, synthetic data, stub assistant | Passed; 25-row receipt; zero unexpected API 4xx/5xx responses |
 | `git diff --check` | No whitespace errors | Passed |
 
 The Playwright auto fixture records browser API responses with status `>=400`. Tests explicitly mark
 deliberately exercised failures through `allowApiError`; the final runs reported **zero unexpected
 API 4xx/5xx responses**. Direct API fixture assertions separately require successful responses.
+
+## Real Android mobile evidence
+
+Sanitized observations from the physical-device run through the normal Paisa Chrome entry:
+
+- The run used a disposable new tab, a fresh local SQLite database, synthetic account/draft data and
+  `PAISA_ASSISTANT_MODE=stub`. No provider request was made.
+- The native keyboard reduced visualViewport height from `843.14` to `532.16` CSS pixels at width
+  `423.53`. The composer occupied `y=305.16–427.92`; Prepare occupied `y=471.40–521.40` and remained
+  visible and tappable. Android input entered the synthetic prompt and Prepare returned HTTP 200
+  with one reviewed stub row.
+- Chrome resized only the visualViewport, so the CSS `max-height: 620px` media query remained false;
+  the required keyboard-open behavior was verified directly rather than inferred from that query.
+- A 25-row Review list reached the last inline editor with the keyboard open. At visualViewport
+  `offsetTop=310.98`, the row Save control occupied `y=523.71–568.71` and the pinned draft Save
+  occupied `y=781.14–833.14`; both were visible and non-overlapping. The last-row update returned
+  HTTP 200, draft Save returned HTTP 200, and the receipt showed **25 entries**.
+- The browser API guard observed zero unexpected API 4xx/5xx responses. A Chrome-generated
+  `/favicon.ico` 404 was observed and is explicitly classified as **non-API**.
+- OS dictation is **not verified**. The existing Gboard microphone entered “Speak now”, but one
+  offline `espeak-ng` phrase played through the existing unmuted PipeWire default sink produced no
+  transcript. A controlled retry started the exact three-second WAV **376 ms** after the mic tap;
+  the composer remained empty and focused, Prepare remained disabled, and Gboard returned to normal
+  keyboard mode. No network TTS, host recording, programmatic text injection, permission change,
+  volume change or route change was used.
+- Exact human next step: on the still-open disposable Paisa tab, tap the existing Gboard microphone
+  and say **“sample tea twenty five”**. Leave the resulting text in the composer for a read-only
+  normalized transcript/Prepare check. The disposable tab, reverse mapping and local test servers
+  remain available while that manual step is pending; only the temporary debugger forward was
+  removed.
 
 ## Live OpenRouter smoke evidence
 
@@ -157,15 +189,11 @@ were read or printed.
 
 | Check | Command | Observed |
 | --- | --- | --- |
-| Android tools | `command -v adb`; `ANDROID_HOME`/`ANDROID_SDK_ROOT` presence | `adb=absent`; `android_sdk_env=absent` |
-| REA read-only device list | `node /home/sujwalshannondmello/.local/share/rea/6.10.1/node_modules/rea-agents/scripts/rea.mjs list-adb-devices --json` | `capability_unavailable`; selected `adb` binary missing (`ENOENT`) |
+| Android tools | Authorized adb binary and direct ADB shell | Present; one physical device; no serial printed or retained |
+| REA | Not used for this final mobile check | Separate configuration; no REA configuration staged |
 | Test-only OpenRouter injection | Exact backend parser/mode probe, presence-only | Process environment key absent; `backend/.env` present; exact parser accepted a non-empty supported key and selected `openrouter` with the pinned model/default endpoint |
 | Live OpenRouter smoke | Normal browser UI, one Prepare click, read-only persisted/API/UI checks | One provider POST, one accepted proposal row, generation present, exact reopened cost `0.00012084 USD`, Member B usage zero, no unexpected API errors |
 
-Required to close the remaining gate:
-
-1. An authorized Android SDK/adb installation plus a connected physical device or emulator where the
-   disposable app can be installed and exercised for soft-keyboard visibility, last-row scroll and
-   OS dictation.
-
-No Android execution was attempted. The live provider smoke used one authorized request and no retry.
+The Android soft-keyboard/layout/Save gate is closed. OS dictation remains open pending the exact
+human step in the mobile evidence section. The live provider smoke used one authorized request and
+no retry.

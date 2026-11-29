@@ -437,14 +437,16 @@ Restart with the startup command above.
 
 ## Verified result
 
-P3.1 local verification on 2026-11-29: Rust fmt/check, **140 Rust tests**, **24 frontend unit
-tests**, the production build, **48/48 isolated single-member Playwright tests**, and **12/12
-isolated household Playwright tests** pass. The browser guard reports zero unexpected API
-4xx/5xx responses; deliberately exercised error paths are explicitly allowlisted. Each single-member
-spec and each household test starts against its own disposable SQLite database, with no production
-reset endpoint. The former shared-database ordering failures are eliminated rather than accepted.
-One sanctioned live OpenRouter smoke passed through the normal UI with exact reopened cost
-`0.00012084 USD`; real Android keyboard/dictation remains deferred and unverified. See
+P3.1 verification on 2026-11-29: Rust fmt/check, **140 Rust tests**, **24 frontend unit tests**, the
+production build, **48/48 isolated single-member Playwright tests**, and **12/12 isolated household
+Playwright tests** pass. The browser guard reports zero unexpected API 4xx/5xx responses;
+deliberately exercised error paths are explicitly allowlisted. Each single-member spec and each
+household test starts against its own disposable SQLite database, with no production reset endpoint.
+The former shared-database ordering failures are eliminated rather than accepted. One sanctioned
+live OpenRouter smoke passed through the normal UI with exact reopened cost `0.00012084 USD`.
+Real Android Chrome keyboard-open layout, 25-row Review/editor reachability, and Save round trip
+passed on a physical device. OS dictation remains unverified after offline acoustic attempts; the
+sanitized evidence and exact manual next step are in
 [`docs/command-center-profile-acceptance.md`](docs/command-center-profile-acceptance.md).
 
 Historical baseline verified on 2026-11-26:
