@@ -139,6 +139,70 @@ async fn migration_014_preserves_legacy_rows_and_backfills_filter_ownership() {
 }
 
 #[tokio::test]
+async fn migration_015_preserves_the_active_draft_and_adds_a_nullable_question() {
+    let (pool, _directory) = pool_before_014().await;
+    sqlx::raw_sql(include_str!(
+        "../../migrations/014_attribution_and_preferences.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO drafts (member_id, revision, local_date, updated_at)
+         VALUES (1, 7, '2026-11-29', '2026-11-29T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO draft_rows (member_id, row_id, ordinal, kind, data_json, status, updated_at)
+         VALUES (1, 'legacy-row', 1, 'expense', ?, 'needs_input', '2026-11-29T00:00:00Z')",
+    )
+    .bind(r#"{"row_id":"legacy-row","kind":"expense","name":"Legacy lunch","amount_minor":25000,"date":"2026-11-29","manual":true}"#)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO draft_prompts (member_id, submission_id, seq, role, text, created_at)
+         VALUES (1, 'legacy-prompt', 1, 'member', 'I spent ₹250.', '2026-11-29T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(include_str!("../../migrations/015_draft_questions.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM drafts WHERE member_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        7
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM draft_rows WHERE member_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM draft_prompts WHERE member_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    let draft = Store::new(pool).load_draft(1, false).await.unwrap();
+    assert_eq!(draft.rows.len(), 1);
+    assert_eq!(draft.rows[0].row_id, "legacy-row");
+    assert!(draft.question.is_none());
+}
+
+#[tokio::test]
 async fn saved_filters_are_private_and_cross_member_crud_is_not_found() {
     let (app, _pool, _directory) = setup_household().await;
     let (status, created) = send_json_as(

@@ -2,6 +2,10 @@
 
 use super::Store;
 use crate::date::{date_only, is_valid_calendar_date};
+use crate::draft_follow_up::{
+    choice_hint, contains_phrase, correction, is_explicit_addition, normalize, target_matches,
+    Correction, TargetHint,
+};
 use crate::error::{AppError, AppResult};
 use crate::models::*;
 use chrono::Utc;
@@ -15,6 +19,24 @@ fn now_string() -> String {
 
 fn today_string() -> String {
     Utc::now().format("%Y-%m-%d").to_string()
+}
+
+#[derive(Debug, Clone)]
+struct LocalAccountChoice {
+    name: String,
+    account_id: Option<i64>,
+    proposed_row_id: Option<String>,
+    source_eligible: bool,
+}
+
+impl LocalAccountChoice {
+    fn target_key(&self) -> String {
+        match (self.account_id, self.proposed_row_id.as_deref()) {
+            (Some(id), _) => format!("account:{id}"),
+            (None, Some(row_id)) => format!("proposed:{row_id}"),
+            _ => format!("name:{}", normalize(&self.name)),
+        }
+    }
 }
 
 fn status_str(status: DraftRowStatus) -> &'static str {
@@ -172,12 +194,12 @@ impl Store {
     async fn draft_meta_in<'e, E>(
         executor: E,
         member_id: i64,
-    ) -> AppResult<Option<(i64, String, String)>>
+    ) -> AppResult<Option<(i64, String, String, Option<String>)>>
     where
         E: Executor<'e, Database = Sqlite>,
     {
-        sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT revision, local_date, updated_at FROM drafts WHERE member_id = ?",
+        sqlx::query_as::<_, (i64, String, String, Option<String>)>(
+            "SELECT revision, local_date, updated_at, question_json FROM drafts WHERE member_id = ?",
         )
         .bind(member_id)
         .fetch_optional(executor)
@@ -232,28 +254,28 @@ impl Store {
 
     fn draft_from_parts(
         member_id: i64,
-        meta: Option<(i64, String, String)>,
+        meta: Option<(i64, String, String, Option<String>)>,
         rows: Vec<DraftRow>,
         prompts: Vec<DraftPrompt>,
-    ) -> Draft {
-        match meta {
-            Some((revision, local_date, updated_at)) => Draft {
-                member_id,
-                revision,
-                local_date,
-                updated_at,
-                rows,
-                prompts,
-            },
-            None => Draft {
-                member_id,
-                revision: 0,
-                local_date: today_string(),
-                updated_at: now_string(),
-                rows,
-                prompts,
-            },
-        }
+    ) -> AppResult<Draft> {
+        let (revision, local_date, updated_at, question_json) =
+            meta.unwrap_or_else(|| (0, today_string(), now_string(), None));
+        let question = question_json
+            .map(|json| {
+                serde_json::from_str(&json).map_err(|_| {
+                    AppError::Conflict("a stored draft question is invalid".to_string())
+                })
+            })
+            .transpose()?;
+        Ok(Draft {
+            member_id,
+            revision,
+            local_date,
+            updated_at,
+            rows,
+            prompts,
+            question,
+        })
     }
 
     async fn refresh_draft_rows_in(
@@ -548,7 +570,7 @@ impl Store {
         let mut connection = self.pool.acquire().await?;
         Self::refresh_draft_rows_in(&mut connection, member_id, enforce, &mut rows).await?;
         let prompts = Self::draft_prompts_in(&self.pool, member_id).await?;
-        Ok(Self::draft_from_parts(member_id, meta, rows, prompts))
+        Ok(Self::draft_from_parts(member_id, meta, rows, prompts)?)
     }
 
     async fn write_row_in<'e, E>(
@@ -610,6 +632,181 @@ impl Store {
         Ok(())
     }
 
+    async fn write_question_in(
+        executor: &mut SqliteConnection,
+        member_id: i64,
+        question: Option<&DraftQuestion>,
+    ) -> AppResult<()> {
+        let json = question.map(encode_json).transpose()?;
+        sqlx::query("UPDATE drafts SET question_json = ? WHERE member_id = ?")
+            .bind(json)
+            .bind(member_id)
+            .execute(&mut *executor)
+            .await?;
+        Ok(())
+    }
+
+    async fn response_recorded_in(
+        executor: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+    ) -> AppResult<bool> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM draft_prompts
+             WHERE member_id = ? AND submission_id = ? AND role = 'assistant'",
+        )
+        .bind(member_id)
+        .bind(submission_id)
+        .fetch_one(&mut *executor)
+        .await?
+            > 0)
+    }
+
+    async fn current_response_in(
+        executor: &mut SqliteConnection,
+        member_id: i64,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let meta = Self::draft_meta_in(&mut *executor, member_id).await?;
+        let mut rows = Self::draft_rows_in(&mut *executor, member_id).await?;
+        Self::refresh_draft_rows_in(executor, member_id, enforce, &mut rows).await?;
+        let prompts = Self::draft_prompts_in(&mut *executor, member_id).await?;
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
+        Ok(DraftResponse {
+            question: draft.question.clone(),
+            draft,
+            message: None,
+            clarification: None,
+        })
+    }
+
+    fn question_amount(amount_minor: i64) -> String {
+        format!("₹{}.{:02}", amount_minor / 100, amount_minor % 100)
+    }
+
+    fn question_context(row: &DraftRow) -> String {
+        match row.amount_minor {
+            Some(amount) => format!("{} · {}", row.name, Self::question_amount(amount)),
+            None => row.name.clone(),
+        }
+    }
+
+    fn question_target(row: &DraftRow) -> DraftQuestionTarget {
+        DraftQuestionTarget {
+            row_id: row.row_id.clone(),
+            label: Self::question_context(row),
+            amount_minor: row.amount_minor,
+            account_name: row.account_name.clone(),
+        }
+    }
+
+    fn required_question_for_row(submission_id: &str, row: &DraftRow) -> Option<DraftQuestion> {
+        let field = if row.name.trim().is_empty() {
+            DraftQuestionField::Description
+        } else if row.kind != DraftRowKind::NewAccount
+            && row.account_id.is_none()
+            && row.proposed_row_id.is_none()
+            && row.account_name.is_none()
+        {
+            DraftQuestionField::Account
+        } else if row.amount_minor.is_none_or(|amount| amount <= 0)
+            && row.kind != DraftRowKind::NewAccount
+        {
+            DraftQuestionField::Amount
+        } else if row
+            .date
+            .as_deref()
+            .is_none_or(|date| !is_valid_calendar_date(date))
+        {
+            DraftQuestionField::Date
+        } else if row.kind == DraftRowKind::NewAccount
+            && row.opening_balance_minor.is_none()
+            && row.current_balance_minor.is_none()
+        {
+            DraftQuestionField::Balance
+        } else {
+            return None;
+        };
+        let text = match field {
+            DraftQuestionField::Account => match row.kind {
+                DraftRowKind::Expense => format!("Which account paid for “{}”?", row.name),
+                DraftRowKind::Income => format!("Which account received “{}”?", row.name),
+                DraftRowKind::Transfer => format!("Which account sent “{}”?", row.name),
+                DraftRowKind::NewAccount => "Which account do you mean?".to_string(),
+            },
+            DraftQuestionField::Amount => format!("What was the amount for “{}”?", row.name),
+            DraftQuestionField::Date => format!("Which date was “{}”?", row.name),
+            DraftQuestionField::Description => "What should this item be called?".to_string(),
+            DraftQuestionField::Balance => {
+                format!("What is the opening or current balance for “{}”?", row.name)
+            }
+        };
+        Some(DraftQuestion {
+            submission_id: submission_id.to_string(),
+            kind: DraftQuestionKind::RequiredField,
+            field: Some(field),
+            text,
+            context: Some(Self::question_context(row)),
+            row_id: Some(row.row_id.clone()),
+            targets: Vec::new(),
+            pending_text: None,
+        })
+    }
+
+    fn question_for_rows(
+        submission_id: &str,
+        rows: &[DraftRow],
+    ) -> AppResult<Option<DraftQuestion>> {
+        let unresolved = rows
+            .iter()
+            .filter(|row| row.status == DraftRowStatus::NeedsInput)
+            .collect::<Vec<_>>();
+        if unresolved.len() == 1 {
+            return Ok(Self::required_question_for_row(
+                submission_id,
+                unresolved[0],
+            ));
+        }
+        if unresolved.len() > 1 {
+            let field = Self::required_question_for_row(submission_id, unresolved[0])
+                .and_then(|question| question.field);
+            return Ok(Some(DraftQuestion {
+                submission_id: submission_id.to_string(),
+                kind: DraftQuestionKind::Target,
+                field,
+                text: "Which item do you want to add details for?".to_string(),
+                context: Some(format!("{} items need input", unresolved.len())),
+                row_id: None,
+                targets: unresolved.into_iter().map(Self::question_target).collect(),
+                pending_text: None,
+            }));
+        }
+        Ok(None)
+    }
+
+    fn correction_question(
+        submission_id: &str,
+        correction: &Correction,
+        candidates: &[&DraftRow],
+    ) -> DraftQuestion {
+        DraftQuestion {
+            submission_id: submission_id.to_string(),
+            kind: DraftQuestionKind::Target,
+            field: Some(DraftQuestionField::Amount),
+            text: format!(
+                "Which item should be {}?",
+                Self::question_amount(correction.amount_minor)
+            ),
+            context: Some(correction.target.normalized.clone()),
+            row_id: None,
+            targets: candidates
+                .iter()
+                .map(|row| Self::question_target(row))
+                .collect(),
+            pending_text: None,
+        }
+    }
+
     /// Always returns a draft. A member without one gets a fresh revision-0
     /// draft dated with the current calendar day.
     pub async fn load_draft(&self, member_id: i64, enforce: bool) -> AppResult<Draft> {
@@ -668,10 +865,11 @@ impl Store {
             Self::write_row_in(&mut *tx, member_id, stored, &now).await?;
         }
         Self::bump_revision_in(&mut *tx, member_id).await?;
+        Self::write_question_in(&mut *tx, member_id, None).await?;
 
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-        let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
         tx.commit().await?;
         Ok(draft)
     }
@@ -690,6 +888,7 @@ impl Store {
             .await?;
         if result.rows_affected() > 0 {
             Self::bump_revision_in(&mut *tx, member_id).await?;
+            Self::write_question_in(&mut *tx, member_id, None).await?;
         }
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
         let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
@@ -701,7 +900,7 @@ impl Store {
             }
         }
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-        let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
         tx.commit().await?;
         Ok(draft)
     }
@@ -734,7 +933,7 @@ impl Store {
         Self::bump_revision_in(&mut *tx, member_id).await?;
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-        let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
         tx.commit().await?;
         Ok(draft)
     }
@@ -1003,7 +1202,7 @@ impl Store {
             Self::write_row_in(&mut *tx, member_id, row, &now).await?;
         }
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-        let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
         tx.commit().await?;
         Ok(draft)
     }
@@ -1020,7 +1219,27 @@ impl Store {
     ) -> AppResult<DraftResponse> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::ensure_draft_in(&mut *tx, member_id, &today_string()).await?;
+        let response = Self::apply_proposal_in(
+            &mut tx,
+            member_id,
+            submission_id,
+            proposal,
+            message,
+            enforce,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
 
+    async fn apply_proposal_in(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+        proposal: AssistantProposal,
+        message: Option<String>,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
         let recorded = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM draft_prompts
              WHERE member_id = ? AND submission_id = ? AND role = 'assistant'",
@@ -1034,9 +1253,10 @@ impl Store {
             let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
             Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
             let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-            tx.commit().await?;
+            let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
             return Ok(DraftResponse {
-                draft: Self::draft_from_parts(member_id, meta, rows, prompts),
+                question: draft.question.clone(),
+                draft,
                 message: None,
                 clarification: None,
             });
@@ -1056,8 +1276,8 @@ impl Store {
             let mut replacement = edit.row.clone();
             replacement.row_id = rows[index].row_id.clone();
             replacement.ordinal = rows[index].ordinal;
-            replacement.source = DraftSource::Assistant;
-            replacement.manual = false;
+            replacement.source = rows[index].source;
+            replacement.manual = rows[index].manual;
             replacement.refresh_issues();
             rows[index] = replacement;
         }
@@ -1085,6 +1305,8 @@ impl Store {
         }
 
         Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        let question = Self::question_for_rows(submission_id, &rows)?;
+        Self::write_question_in(&mut *tx, member_id, question.as_ref()).await?;
         let now = now_string();
         for row in &rows {
             Self::write_row_in(&mut *tx, member_id, row, &now).await?;
@@ -1103,13 +1325,636 @@ impl Store {
 
         let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
         let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
-        let draft = Self::draft_from_parts(member_id, meta, rows, prompts);
-        tx.commit().await?;
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
         Ok(DraftResponse {
+            question,
             draft,
             message: message.filter(|value| !value.trim().is_empty()),
             clarification: None,
         })
+    }
+
+    async fn record_question_response_in(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        question: DraftQuestion,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let text = question.text.clone();
+        Self::insert_prompt_in(
+            &mut *tx,
+            member_id,
+            &question.submission_id,
+            2,
+            "assistant",
+            &text,
+        )
+        .await?;
+        Self::write_question_in(&mut *tx, member_id, Some(&question)).await?;
+        Self::bump_revision_in(&mut *tx, member_id).await?;
+        let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
+        let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        Self::refresh_draft_rows_in(tx, member_id, enforce, &mut rows).await?;
+        let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
+        Ok(DraftResponse {
+            question: Some(question),
+            draft,
+            message: Some(text.clone()),
+            clarification: Some(text),
+        })
+    }
+
+    pub async fn record_clarification(
+        &self,
+        member_id: i64,
+        submission_id: &str,
+        message: Option<String>,
+        clarification: String,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::ensure_draft_in(&mut *tx, member_id, &today_string()).await?;
+        if Self::response_recorded_in(&mut tx, member_id, submission_id).await? {
+            let response = Self::current_response_in(&mut tx, member_id, enforce).await?;
+            tx.commit().await?;
+            return Ok(response);
+        }
+        let text = clarification.trim().to_string();
+        let question = DraftQuestion {
+            submission_id: submission_id.to_string(),
+            kind: DraftQuestionKind::Clarification,
+            field: None,
+            text: if text.is_empty() {
+                message.unwrap_or_else(|| "Which item do you mean?".to_string())
+            } else {
+                text
+            },
+            context: None,
+            row_id: None,
+            targets: Vec::new(),
+            pending_text: None,
+        };
+        let response =
+            Self::record_question_response_in(&mut tx, member_id, question, enforce).await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
+    async fn local_account_choices_in(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        draft: &Draft,
+        enforce: bool,
+    ) -> AppResult<Vec<LocalAccountChoice>> {
+        let mut choices = Vec::new();
+        let mut seen = HashSet::new();
+        for (id, name, owner, hidden) in sqlx::query_as::<_, (i64, String, Option<i64>, bool)>(
+            "SELECT id, name, owner_member_id, hide_from_selection FROM accounts ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        {
+            let choice = LocalAccountChoice {
+                name,
+                account_id: Some(id),
+                proposed_row_id: None,
+                source_eligible: !hidden && (!enforce || owner == Some(member_id)),
+            };
+            if seen.insert(choice.target_key()) {
+                choices.push(choice);
+            }
+        }
+        for row in draft
+            .rows
+            .iter()
+            .filter(|row| row.kind == DraftRowKind::NewAccount && !row.name.trim().is_empty())
+        {
+            let choice = LocalAccountChoice {
+                name: row.name.clone(),
+                account_id: None,
+                proposed_row_id: Some(row.row_id.clone()),
+                source_eligible: true,
+            };
+            if seen.insert(choice.target_key()) {
+                choices.push(choice);
+            }
+        }
+        for (alias, account_id, proposed_row_id) in
+            sqlx::query_as::<_, (String, Option<i64>, Option<String>)>(
+                "SELECT alias, account_id, proposed_row_id FROM member_aliases WHERE member_id = ?",
+            )
+            .bind(member_id)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            let source_eligible = if let Some(account_id) = account_id {
+                let owner = sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT owner_member_id FROM accounts WHERE id = ?",
+                )
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+                let hidden = sqlx::query_scalar::<_, bool>(
+                    "SELECT hide_from_selection FROM accounts WHERE id = ?",
+                )
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or(true);
+                !hidden && (!enforce || owner == Some(member_id))
+            } else {
+                proposed_row_id.as_deref().is_some_and(|row_id| {
+                    draft
+                        .rows
+                        .iter()
+                        .any(|row| row.kind == DraftRowKind::NewAccount && row.row_id == row_id)
+                })
+            };
+            let choice = LocalAccountChoice {
+                name: alias,
+                account_id,
+                proposed_row_id,
+                source_eligible,
+            };
+            if seen.insert(choice.target_key()) {
+                choices.push(choice);
+            }
+        }
+        Ok(choices)
+    }
+
+    fn matching_account_choice(
+        text: &str,
+        choices: &[LocalAccountChoice],
+    ) -> Option<LocalAccountChoice> {
+        let normalized = normalize(text);
+        if normalized.split_whitespace().any(|word| word == "not") {
+            return None;
+        }
+        let mut matches = choices
+            .iter()
+            .filter(|choice| contains_phrase(&normalized, &choice.name))
+            .collect::<Vec<_>>();
+        matches.sort_by_key(|choice| choice.target_key());
+        matches.dedup_by(|left, right| left.target_key() == right.target_key());
+        if matches.len() != 1 {
+            return None;
+        }
+        matches
+            .first()
+            .filter(|choice| choice.source_eligible)
+            .map(|choice| (*choice).clone())
+    }
+
+    fn row_matches_target(
+        hint: &TargetHint,
+        row: &DraftRow,
+        account_choices: &[LocalAccountChoice],
+    ) -> bool {
+        if target_matches(hint, row) {
+            return true;
+        }
+        account_choices.iter().any(|choice| {
+            let same_endpoint = choice
+                .account_id
+                .is_some_and(|account_id| row.account_id == Some(account_id))
+                || choice
+                    .proposed_row_id
+                    .as_deref()
+                    .is_some_and(|row_id| row.proposed_row_id.as_deref() == Some(row_id));
+            same_endpoint && contains_phrase(&hint.normalized, &choice.name)
+        })
+    }
+
+    fn selected_target_ids(
+        hint: &TargetHint,
+        candidates: &[&DraftRow],
+        account_choices: &[LocalAccountChoice],
+        forced_row_id: Option<&str>,
+    ) -> (Vec<String>, bool) {
+        if let Some(row_id) = forced_row_id {
+            let selected = candidates
+                .iter()
+                .filter(|row| row.row_id == row_id)
+                .map(|row| row.row_id.clone())
+                .collect::<Vec<_>>();
+            let specific = !selected.is_empty();
+            return (selected, specific);
+        }
+        if let Some(ordinal) = hint.ordinal {
+            let index = if ordinal == usize::MAX {
+                candidates.len().checked_sub(1)
+            } else {
+                ordinal.checked_sub(1)
+            };
+            let selected = index
+                .and_then(|index| candidates.get(index))
+                .map(|row| row.row_id.clone())
+                .into_iter()
+                .collect::<Vec<_>>();
+            let specific = !selected.is_empty();
+            return (selected, specific);
+        }
+        let matched = candidates
+            .iter()
+            .filter(|row| Self::row_matches_target(hint, row, account_choices))
+            .map(|row| row.row_id.clone())
+            .collect::<Vec<_>>();
+        if matched.is_empty() {
+            (
+                candidates.iter().map(|row| row.row_id.clone()).collect(),
+                false,
+            )
+        } else {
+            (matched, true)
+        }
+    }
+
+    fn amount_proposal(row: &DraftRow, amount_minor: i64) -> AssistantProposal {
+        let mut replacement = row.clone();
+        replacement.amount_minor = Some(amount_minor);
+        AssistantProposal {
+            rows: Vec::new(),
+            edits: vec![AssistantRowEdit {
+                row_id: row.row_id.clone(),
+                row: replacement,
+            }],
+            message: format!(
+                "Updated “{}” to {}.",
+                row.name,
+                Self::question_amount(amount_minor)
+            ),
+            clarification: None,
+        }
+    }
+
+    fn account_proposal(row: &DraftRow, choice: &LocalAccountChoice) -> AssistantProposal {
+        let mut replacement = row.clone();
+        replacement.account_id = choice.account_id;
+        replacement.proposed_row_id = choice.proposed_row_id.clone();
+        replacement.account_name = if choice.account_id.is_none() {
+            Some(choice.name.clone())
+        } else {
+            None
+        };
+        AssistantProposal {
+            rows: Vec::new(),
+            edits: vec![AssistantRowEdit {
+                row_id: row.row_id.clone(),
+                row: replacement,
+            }],
+            message: format!("Assigned “{}” to {}.", row.name, choice.name),
+            clarification: None,
+        }
+    }
+
+    async fn apply_correction_to_row(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+        row: &DraftRow,
+        correction: &Correction,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let proposal = Self::amount_proposal(row, correction.amount_minor);
+        let message = proposal.message.clone();
+        Self::apply_proposal_in(
+            tx,
+            member_id,
+            submission_id,
+            proposal,
+            Some(message),
+            enforce,
+        )
+        .await
+    }
+
+    async fn apply_account_to_row(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+        row: &DraftRow,
+        choice: &LocalAccountChoice,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let proposal = Self::account_proposal(row, choice);
+        let message = proposal.message.clone();
+        Self::apply_proposal_in(
+            tx,
+            member_id,
+            submission_id,
+            proposal,
+            Some(message),
+            enforce,
+        )
+        .await
+    }
+
+    async fn resolve_follow_up_in(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+        request: &PromptRequest,
+        draft: &Draft,
+        enforce: bool,
+    ) -> AppResult<Option<DraftResponse>> {
+        let activity_rows = draft
+            .rows
+            .iter()
+            .filter(|row| row.kind != DraftRowKind::NewAccount)
+            .collect::<Vec<_>>();
+        let account_choices = Self::local_account_choices_in(tx, member_id, draft, enforce).await?;
+
+        if let Some(question) = draft.question.as_ref() {
+            if request
+                .question_submission_id
+                .as_deref()
+                .is_some_and(|id| id != question.submission_id)
+            {
+                let response = Self::current_response_in(tx, member_id, enforce).await?;
+                return Ok(Some(response));
+            }
+            if question.kind == DraftQuestionKind::Target {
+                let candidates = question
+                    .targets
+                    .iter()
+                    .filter_map(|target| draft.rows.iter().find(|row| row.row_id == target.row_id))
+                    .collect::<Vec<_>>();
+                let hint = choice_hint(&request.text);
+                let (selected, specific) = Self::selected_target_ids(
+                    &hint,
+                    &candidates,
+                    &account_choices,
+                    request.target_row_id.as_deref(),
+                );
+                if selected.len() == 1
+                    && (specific || (candidates.len() == 1 && request.target_row_id.is_none()))
+                {
+                    let row = candidates
+                        .iter()
+                        .find(|row| row.row_id == selected[0])
+                        .copied();
+                    if let Some(row) = row {
+                        if let Some(pending) = question.pending_text.as_deref() {
+                            if question.field == Some(DraftQuestionField::Amount) {
+                                if let Some(correction) = correction(pending, true) {
+                                    let response = Self::apply_correction_to_row(
+                                        tx,
+                                        member_id,
+                                        submission_id,
+                                        row,
+                                        &correction,
+                                        enforce,
+                                    )
+                                    .await?;
+                                    return Ok(Some(response));
+                                }
+                            } else if question.field == Some(DraftQuestionField::Account) {
+                                if let Some(choice) =
+                                    Self::matching_account_choice(pending, &account_choices)
+                                {
+                                    let response = Self::apply_account_to_row(
+                                        tx,
+                                        member_id,
+                                        submission_id,
+                                        row,
+                                        &choice,
+                                        enforce,
+                                    )
+                                    .await?;
+                                    return Ok(Some(response));
+                                }
+                            }
+                        } else if question.field == Some(DraftQuestionField::Account) {
+                            if let Some(next) = Self::required_question_for_row(submission_id, row)
+                            {
+                                let response =
+                                    Self::record_question_response_in(tx, member_id, next, enforce)
+                                        .await?;
+                                return Ok(Some(response));
+                            }
+                        }
+                    }
+                }
+                if is_explicit_addition(&request.text) {
+                    Self::write_question_in(tx, member_id, None).await?;
+                    return Ok(None);
+                }
+                let mut next = question.clone();
+                next.submission_id = submission_id.to_string();
+                next.text = "Which item did you mean? Choose one of the listed items.".to_string();
+                let response =
+                    Self::record_question_response_in(tx, member_id, next, enforce).await?;
+                return Ok(Some(response));
+            }
+
+            if question.kind == DraftQuestionKind::RequiredField
+                && question.field == Some(DraftQuestionField::Account)
+            {
+                if request
+                    .target_row_id
+                    .as_deref()
+                    .is_some_and(|row_id| question.row_id.as_deref() != Some(row_id))
+                {
+                    let response = Self::current_response_in(tx, member_id, enforce).await?;
+                    return Ok(Some(response));
+                }
+                let row = question
+                    .row_id
+                    .as_deref()
+                    .and_then(|row_id| draft.rows.iter().find(|row| row.row_id == row_id));
+                if let Some(row) = row {
+                    if let Some(correction) = correction(&request.text, true) {
+                        let response = Self::apply_correction_to_row(
+                            tx,
+                            member_id,
+                            submission_id,
+                            row,
+                            &correction,
+                            enforce,
+                        )
+                        .await?;
+                        return Ok(Some(response));
+                    }
+                    if !is_explicit_addition(&request.text) {
+                        if let Some(choice) =
+                            Self::matching_account_choice(&request.text, &account_choices)
+                        {
+                            let response = Self::apply_account_to_row(
+                                tx,
+                                member_id,
+                                submission_id,
+                                row,
+                                &choice,
+                                enforce,
+                            )
+                            .await?;
+                            return Ok(Some(response));
+                        }
+                    }
+                }
+                if is_explicit_addition(&request.text) {
+                    Self::write_question_in(tx, member_id, None).await?;
+                    return Ok(None);
+                }
+                let mut next = question.clone();
+                next.submission_id = submission_id.to_string();
+                let response =
+                    Self::record_question_response_in(tx, member_id, next, enforce).await?;
+                return Ok(Some(response));
+            }
+        }
+
+        if let Some(correction) = correction(&request.text, !activity_rows.is_empty()) {
+            let (selected, specific) = Self::selected_target_ids(
+                &correction.target,
+                &activity_rows,
+                &account_choices,
+                request.target_row_id.as_deref(),
+            );
+            if selected.len() == 1
+                && (specific || (activity_rows.len() == 1 && request.target_row_id.is_none()))
+            {
+                if let Some(row) = activity_rows
+                    .iter()
+                    .find(|row| row.row_id == selected[0])
+                    .copied()
+                {
+                    let response = Self::apply_correction_to_row(
+                        tx,
+                        member_id,
+                        submission_id,
+                        row,
+                        &correction,
+                        enforce,
+                    )
+                    .await?;
+                    return Ok(Some(response));
+                }
+            }
+            let candidates = if specific {
+                activity_rows
+                    .iter()
+                    .filter(|row| selected.contains(&row.row_id))
+                    .copied()
+                    .collect::<Vec<_>>()
+            } else {
+                activity_rows.clone()
+            };
+            let mut question = Self::correction_question(submission_id, &correction, &candidates);
+            question.context = Some(request.text.clone());
+            question.pending_text = Some(request.text.clone());
+            let response =
+                Self::record_question_response_in(tx, member_id, question, enforce).await?;
+            return Ok(Some(response));
+        }
+
+        let unresolved = draft
+            .rows
+            .iter()
+            .filter(|row| {
+                row.kind != DraftRowKind::NewAccount
+                    && row.account_id.is_none()
+                    && row.proposed_row_id.is_none()
+                    && row.account_name.is_none()
+            })
+            .collect::<Vec<_>>();
+        if !unresolved.is_empty() {
+            if let Some(choice) = Self::matching_account_choice(&request.text, &account_choices) {
+                let hint = choice_hint(&request.text);
+                let (selected, specific) = Self::selected_target_ids(
+                    &hint,
+                    &unresolved,
+                    &account_choices,
+                    request.target_row_id.as_deref(),
+                );
+                if selected.len() == 1
+                    && (specific || (unresolved.len() == 1 && request.target_row_id.is_none()))
+                {
+                    if let Some(row) = unresolved
+                        .iter()
+                        .find(|row| row.row_id == selected[0])
+                        .copied()
+                    {
+                        let response = Self::apply_account_to_row(
+                            tx,
+                            member_id,
+                            submission_id,
+                            row,
+                            &choice,
+                            enforce,
+                        )
+                        .await?;
+                        return Ok(Some(response));
+                    }
+                }
+                let candidates = if specific {
+                    unresolved
+                        .iter()
+                        .filter(|row| selected.contains(&row.row_id))
+                        .copied()
+                        .collect::<Vec<_>>()
+                } else {
+                    unresolved.clone()
+                };
+                let question = DraftQuestion {
+                    submission_id: submission_id.to_string(),
+                    kind: DraftQuestionKind::Target,
+                    field: Some(DraftQuestionField::Account),
+                    text: "Which item should use that account?".to_string(),
+                    context: Some(request.text.clone()),
+                    row_id: None,
+                    targets: candidates
+                        .iter()
+                        .map(|row| Self::question_target(row))
+                        .collect(),
+                    pending_text: Some(request.text.clone()),
+                };
+                let response =
+                    Self::record_question_response_in(tx, member_id, question, enforce).await?;
+                return Ok(Some(response));
+            }
+            if !is_explicit_addition(&request.text) {
+                let mut question = Self::question_for_rows(submission_id, &draft.rows)?;
+                if let Some(question) = question.take() {
+                    let response =
+                        Self::record_question_response_in(tx, member_id, question, enforce).await?;
+                    return Ok(Some(response));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Resolve only safe, deterministic follow-ups before optional provider
+    /// work. Returning `None` preserves the existing assistant proposal path.
+    pub async fn resolve_local_follow_up(
+        &self,
+        member_id: i64,
+        submission_id: &str,
+        request: &PromptRequest,
+        enforce: bool,
+    ) -> AppResult<Option<DraftResponse>> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::ensure_draft_in(&mut *tx, member_id, &today_string()).await?;
+        if Self::response_recorded_in(&mut tx, member_id, submission_id).await? {
+            let response = Self::current_response_in(&mut tx, member_id, enforce).await?;
+            tx.commit().await?;
+            return Ok(Some(response));
+        }
+        let meta = Self::draft_meta_in(&mut *tx, member_id).await?;
+        let mut rows = Self::draft_rows_in(&mut *tx, member_id).await?;
+        Self::refresh_draft_rows_in(&mut *tx, member_id, enforce, &mut rows).await?;
+        let prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
+        let draft = Self::draft_from_parts(member_id, meta, rows, prompts)?;
+        let response =
+            Self::resolve_follow_up_in(&mut tx, member_id, submission_id, request, &draft, enforce)
+                .await?;
+        tx.commit().await?;
+        Ok(response)
     }
 
     pub async fn discard(&self, member_id: i64) -> AppResult<()> {
@@ -1122,6 +1967,7 @@ impl Store {
             .bind(member_id)
             .execute(&mut *tx)
             .await?;
+        Self::write_question_in(&mut *tx, member_id, None).await?;
         // Keep the revision monotonic. Save receipts are keyed by member and
         // revision and intentionally survive draft clearance, so resetting the
         // draft to revision zero would let a later draft replay an old receipt.
@@ -1178,7 +2024,7 @@ impl Store {
             meta,
             Self::draft_rows_in(&mut *tx, member_id).await?,
             Self::draft_prompts_in(&mut *tx, member_id).await?,
-        );
+        )?;
         if draft.revision != revision {
             return Err(AppError::BadRequest(
                 "draft changed; review again".to_string(),
@@ -1502,6 +2348,7 @@ impl Store {
             .bind(member_id)
             .execute(&mut *tx)
             .await?;
+        Self::write_question_in(&mut *tx, member_id, None).await?;
         sqlx::query(
             "UPDATE drafts SET revision = revision + 1, updated_at = ? WHERE member_id = ?",
         )

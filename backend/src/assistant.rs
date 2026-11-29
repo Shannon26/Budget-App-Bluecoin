@@ -547,17 +547,25 @@ fn proposal_schema() -> Value {
     })
 }
 
-/// Find the first rupee amount in the prompt and return it in integer paise
-/// together with the matched source span (used to clean the row name).
-fn first_amount(text: &str) -> Option<(i64, (usize, usize))> {
+/// Find every positive rupee amount in reading order. The deterministic
+/// follow-up resolver reuses this exact parser rather than accepting a second
+/// money syntax.
+pub(crate) fn amount_spans(text: &str) -> Vec<(i64, (usize, usize))> {
+    let mut amounts = Vec::new();
     for (token_start, digits_start) in amount_tokens(text) {
         if let Some((amount, end)) = parse_amount(&text[digits_start..]) {
             if amount > 0 {
-                return Some((amount, (token_start, digits_start + end)));
+                amounts.push((amount, (token_start, digits_start + end)));
             }
         }
     }
-    None
+    amounts
+}
+
+/// Find the first rupee amount in the prompt and return it in integer paise
+/// together with the matched source span (used to clean the row name).
+fn first_amount(text: &str) -> Option<(i64, (usize, usize))> {
+    amount_spans(text).into_iter().next()
 }
 
 /// Yield (token start, start of the numeric part) for `₹...` and `Rs ...`
@@ -601,7 +609,7 @@ fn amount_tokens(text: &str) -> Vec<(usize, usize)> {
 
 /// Parse digits (with optional grouping commas and up to two decimal places)
 /// from the start of a string, returning integer paise and bytes consumed.
-fn parse_amount(input: &str) -> Option<(i64, usize)> {
+pub(crate) fn parse_amount(input: &str) -> Option<(i64, usize)> {
     let bytes = input.as_bytes();
     let mut index = 0;
     let mut paise: i64 = 0;

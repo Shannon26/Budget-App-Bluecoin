@@ -37,6 +37,18 @@ pub(crate) async fn append_prompt(
             state.identity.household_enabled,
         )
         .await?;
+    if let Some(response) = state
+        .store
+        .resolve_local_follow_up(
+            member.0,
+            &body.client_prompt_id,
+            &body,
+            state.identity.household_enabled,
+        )
+        .await?
+    {
+        return Ok(Json(response));
+    }
     state
         .store
         .prepare_draft_for_assistant(member.0, &mut draft, state.identity.household_enabled)
@@ -64,6 +76,7 @@ pub(crate) async fn append_prompt(
         .ok()
     else {
         return Ok(Json(DraftResponse {
+            question: draft.question.clone(),
             draft,
             message: Some(
                 "Assistant is unavailable. You can edit rows manually or retry.".to_string(),
@@ -78,14 +91,22 @@ pub(crate) async fn append_prompt(
         Some(proposal.message.clone())
     };
     if let Some(clarification) = proposal.clarification.take() {
-        return Ok(Json(DraftResponse {
-            draft,
-            message,
-            clarification: Some(clarification),
-        }));
+        return Ok(Json(
+            state
+                .store
+                .record_clarification(
+                    member.0,
+                    &body.client_prompt_id,
+                    message,
+                    clarification,
+                    state.identity.household_enabled,
+                )
+                .await?,
+        ));
     }
     if proposal.rows.is_empty() && proposal.edits.is_empty() {
         return Ok(Json(DraftResponse {
+            question: draft.question.clone(),
             draft,
             message: Some(
                 "Assistant is unavailable. You can edit rows manually or retry.".to_string(),

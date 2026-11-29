@@ -426,8 +426,25 @@ async fn replay_and_reused_generation_id_do_not_double_account() {
         account,
         Some("0.1"),
     ));
-    assert_eq!(prompt(&app, "replay-submission").await.0, StatusCode::OK);
-    assert_eq!(prompt(&app, "replay-submission").await.0, StatusCode::OK);
+    let first = prompt(&app, "replay-submission").await.1;
+    let row_id = first["draft"]["rows"][0]["row_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut concurrent = first["draft"]["rows"][0].clone();
+    concurrent["note"] = json!("concurrent manual edit");
+    concurrent["manual"] = json!(true);
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/draft/rows/{row_id}"),
+        concurrent,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let retry = prompt(&app, "replay-submission").await.1;
+    assert_eq!(retry["draft"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(retry["draft"]["rows"][0]["note"], "concurrent manual edit");
     assert_eq!(
         server.requests().len(),
         1,
@@ -690,4 +707,147 @@ async fn aliases_resolve_locally_and_raw_nicknames_never_reach_the_provider() {
     assert_eq!(context["rows"][0]["account_id"], account_id);
     assert_eq!(context["rows"][0]["account_name"], Value::Null);
     assert_eq!(context["account_names"][0]["read_only"], false);
+}
+
+#[tokio::test]
+async fn provider_clarification_is_persisted_as_a_reloadable_question() {
+    let (app, _pool, _directory, server) = setup_mock(IdentityConfig::default()).await;
+    let proposal = json!({
+        "rows": [],
+        "edits": [],
+        "message": "I need one detail.",
+        "clarification": "Which item do you mean?"
+    });
+    server.push(MockResponse {
+        status: StatusCode::OK,
+        body: completion(
+            "gen-clarification",
+            &proposal.to_string(),
+            Some("0.0000256"),
+        ),
+    });
+    let (status, response) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "make that different",
+            "client_prompt_id": "provider-clarification",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["question"]["kind"], "clarification");
+    assert_eq!(response["question"]["text"], "Which item do you mean?");
+    let (status, reloaded) = send_json(&app, "GET", "/api/draft", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(reloaded["question"]["kind"], "clarification");
+    assert_eq!(reloaded["question"]["text"], "Which item do you mean?");
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(usage(&app).await["completed_count"], 1);
+}
+
+#[tokio::test]
+async fn deterministic_follow_ups_skip_paid_provider_and_explicit_additions_keep_accounting() {
+    let (app, _pool, _directory, server) = setup_mock(IdentityConfig::default()).await;
+    let account = create_account(&app, "Synthetic provider account", 100000).await;
+    let (status, seeded) = send_json(
+        &app,
+        "POST",
+        "/api/draft/rows",
+        json!({
+            "row_id": "provider-follow-up-row",
+            "kind": "expense",
+            "name": "Lunch",
+            "amount_minor": 25000,
+            "date": "2026-11-28",
+            "manual": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{seeded}");
+
+    let (status, assigned) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Synthetic provider account",
+            "client_prompt_id": "local-provider-answer",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["draft"]["rows"][0]["account_id"], account);
+    assert_eq!(server.requests().len(), 0);
+    assert_eq!(usage(&app).await["completed_count"], 0);
+
+    let (status, corrected) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Actually, make that Rs 200",
+            "client_prompt_id": "local-provider-correction",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corrected}");
+    assert_eq!(corrected["draft"]["rows"][0]["amount_minor"], 20000);
+    assert_eq!(corrected["draft"]["rows"][0]["account_id"], account);
+    assert_eq!(server.requests().len(), 0);
+    assert_eq!(usage(&app).await["completed_count"], 0);
+
+    server.push(valid_completion(
+        "gen-explicit-addition",
+        "Coffee",
+        account,
+        Some("0.0000256"),
+    ));
+    let (status, added) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "I also spent ₹50 on coffee",
+            "client_prompt_id": "explicit-provider-addition",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["draft"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(usage(&app).await["completed_count"], 1);
+
+    let mut batch = proposal("Lunch", account);
+    batch["rows"][0]["row_id"] = json!("provider-batch-lunch");
+    batch["rows"][0]["amount_minor"] = json!(24000);
+    let mut coffee = batch["rows"][0].clone();
+    coffee["row_id"] = json!("provider-batch-coffee");
+    coffee["name"] = json!("Coffee");
+    coffee["amount_minor"] = json!(8000);
+    batch["rows"].as_array_mut().unwrap().push(coffee);
+    server.push(MockResponse {
+        status: StatusCode::OK,
+        body: completion("gen-explicit-batch", &batch.to_string(), Some("0.0000256")),
+    });
+    let (status, batch_response) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "₹240 for lunch and ₹80 for coffee",
+            "client_prompt_id": "explicit-provider-batch",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{batch_response}");
+    assert_eq!(batch_response["draft"]["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(usage(&app).await["completed_count"], 2);
 }

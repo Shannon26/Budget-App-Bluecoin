@@ -310,6 +310,7 @@ mod categories;
 mod command_center;
 mod credit_cards;
 mod csv_export;
+mod draft_follow_up;
 mod filters;
 mod household;
 mod labels;

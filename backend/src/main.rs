@@ -2,6 +2,7 @@ mod app;
 mod assistant;
 mod csv;
 mod date;
+mod draft_follow_up;
 mod error;
 mod models;
 mod routes;

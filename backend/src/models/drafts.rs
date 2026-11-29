@@ -212,6 +212,8 @@ pub struct Draft {
     pub updated_at: String,
     pub rows: Vec<DraftRow>,
     pub prompts: Vec<DraftPrompt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<DraftQuestion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,12 +225,61 @@ pub struct DraftPrompt {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftQuestionKind {
+    RequiredField,
+    Target,
+    Clarification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftQuestionField {
+    Account,
+    Amount,
+    Date,
+    Description,
+    Balance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftQuestionTarget {
+    pub row_id: String,
+    pub label: String,
+    pub amount_minor: Option<i64>,
+    pub account_name: Option<String>,
+}
+
+/// A short, stable follow-up question persisted with the private draft. Target
+/// row IDs let the next UI obtain an explicit choice without guessing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftQuestion {
+    pub submission_id: String,
+    pub kind: DraftQuestionKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<DraftQuestionField>,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<DraftQuestionTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_text: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PromptRequest {
     pub text: String,
     pub client_prompt_id: String,
     #[serde(default)]
     pub local_date: Option<String>,
+    #[serde(default)]
+    pub target_row_id: Option<String>,
+    #[serde(default)]
+    pub question_submission_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -267,6 +318,8 @@ pub struct DraftResponse {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clarification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<DraftQuestion>,
 }
 
 #[derive(Debug, Serialize)]
