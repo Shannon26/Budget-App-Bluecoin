@@ -474,6 +474,7 @@ test("target choices wait for an explicit item and retain the correction", async
     });
     expect(response.ok()).toBeTruthy();
   }
+  await page.setViewportSize({ width: 393, height: 852 });
   await page.goto("/");
   await page.getByTestId("cc-continue-draft").click();
   await page.getByTestId("cc-add-details").fill("Actually, make that ₹200.");
@@ -481,6 +482,11 @@ test("target choices wait for an explicit item and retain the correction", async
 
   await expect(page.getByTestId("cc-question")).toContainText("Which item should be ₹200.00?");
   await expect(page.getByTestId("cc-question-target")).toHaveCount(2);
+  const questionBox = await page.getByTestId("cc-question").boundingBox();
+  const actionBox = await page.getByTestId("cc-add-details-submit").boundingBox();
+  const saveBox = await page.getByTestId("cc-save").boundingBox();
+  expect(questionBox?.y).toBeGreaterThanOrEqual(0);
+  expect((actionBox?.y ?? 0) + (actionBox?.height ?? 0)).toBeLessThanOrEqual(saveBox?.y ?? 0);
   await expect(page.getByTestId("cc-save")).toBeDisabled();
   await expect(page.getByTestId("cc-save")).toContainText("Save unavailable");
   await page.getByTestId("cc-save").evaluate((button: HTMLButtonElement) => button.click());

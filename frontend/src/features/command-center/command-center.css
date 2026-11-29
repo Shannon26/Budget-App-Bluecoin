@@ -98,6 +98,7 @@
   display: grid;
   gap: 14px;
   border-left: 4px solid var(--green);
+  scroll-margin-top: 12px;
 }
 
 .cc-question-heading h3 {

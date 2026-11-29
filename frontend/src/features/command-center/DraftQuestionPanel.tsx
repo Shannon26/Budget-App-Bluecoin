@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { Account, Draft, DraftQuestion } from "../../shared/types";
 import { isAccountSelectable } from "../accounts/accountClassification";
 
@@ -30,6 +31,11 @@ export default function DraftQuestionPanel({
   submitTestId,
   retrying = false,
 }: DraftQuestionPanelProps) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    panelRef.current?.scrollIntoView({ block: "start" });
+  }, [question.submission_id]);
+
   const request = [...draft.prompts]
     .reverse()
     .find(
@@ -60,7 +66,11 @@ export default function DraftQuestionPanel({
     : [];
 
   return (
-    <div className="cc-card cc-question" data-testid="cc-question">
+    <div
+      ref={panelRef}
+      className="cc-card cc-question"
+      data-testid="cc-question"
+    >
       <div className="cc-question-heading">
         <p className="section-kicker">Draft question</p>
         <h3>{question.text}</h3>
