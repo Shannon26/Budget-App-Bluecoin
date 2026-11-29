@@ -1,7 +1,7 @@
 # Paisa Command Center — Final P3.1 Acceptance Matrix
 
 **Acceptance date:** 2026-11-29
-**Implementation/test commits through:** `ae546375d9caa256873bdee86b3a30aa6f2afe20`
+**Implementation/test commits through:** `7fd175cb1399513191e8e1b5d66e988dab4ee25d`
 **Audit source:** [`command-center-profile-audit.md`](command-center-profile-audit.md)
 
 This matrix uses the audit's section names and original baseline line numbers. It does not infer,
@@ -10,20 +10,48 @@ renumber, or reassign the baseline numeric items.
 ## Evidence corrections made during P3.1
 
 - The audit's 118 Rust / 22 frontend counts and audit-table statuses are a historical baseline, not
-  final evidence. The README and audit now link here for the accepted result.
+  final evidence. The README links here for the accepted result; the audit document itself is
+  preserved byte-for-byte at baseline commit `4916ca7`.
 - The former `34 passed / 10 failed` shared-database browser result is no longer accepted. The normal
   runner now gives every single-member spec a fresh disposable SQLite database, and the household
   runner gives every test a fresh disposable SQLite database. No production reset endpoint was added.
 - A new browser API guard found a real clean-signin defect: Overview requested household member names
   before a profile was active, causing a silent `401 GET /api/household/members`. Commit `5456e39`
   gates that request on `currentMember`; the error was fixed rather than allowlisted.
-- Reviewed draft transfers previously saved `labels: None` on both same-owner and pending paths.
-  Commit `5456e39` adds optional draft-row labels, Review label selection, request/transfer label
-  display, and atomic carry-through tests.
+- Supervisory review confirmed that user-selectable transfer labels belong to the Overview
+  `TransferForm`, not Command Center draft rows. Commit `7fd175c` removes the overbroad `DraftRow`
+  label field, Review picker, draft-specific persistence and draft-label-only test. Overview request
+  labels, `labels_json` approval semantics and Transfer Review label chips remain intact.
+- An earlier household Assignment Review acceptance test used response mocks. The final test in
+  `7fd175c` seeds a real unassigned legacy account into the disposable SQLite database and exercises
+  actual GET/propose/reload/confirm requests through the normal UI, including designated-only
+  visibility and persisted ownership.
 - Stale exact assertions (`Moving…`, broad Reconciled checkbox matching, and exact destination option
   text) were repaired without weakening the behavior checks.
 - Live OpenRouter and physical/emulated Android keyboard/dictation evidence is not claimed. Both
   external prerequisites were absent at acceptance time.
+
+## Label scope determination
+
+The baseline audit contains no explicit Command Center draft-row label requirement:
+
+- **D3, line 49:** “Submit cross-member transfers **directly as a pending request** via the shared
+  pending-request write path (with a confirmation banner). Store sender-chosen `labels_json` on
+  `transfer_requests` (applied on recipient approval) and hide/disable `Reconciled` for pending
+  cross-member requests until posted.” The decision is explicitly scoped to `TransferForm`.
+- **P2.2, line 195:** “When a cross-member destination is chosen, disable/hide the **Reconciled**
+  checkbox with helper text (*"Reconciled status is set after approval"*) while keeping **Labels**
+  enabled.” This is the Overview `TransferForm` bullet.
+- **P2.2, line 196:** “Persist optional `labels_json` on `transfer_requests` (migration `014`) and
+  apply those labels inside `decide` when approved (`reconciled: false`).”
+- **P1.2, line 140:** “Compute `row.transfer_request` server-side on draft load/upsert/assign/proposal
+  so cross-member transfers display `"Pending approval after save"` in Review.” This requires a
+  pending-status preview, not a draft label picker.
+- **P2.3, line 204:** The schema bullet adds `labels_json` to `transfer_requests`; it does not add a
+  `DraftRow.labels` field or Review label UI.
+
+Therefore the final tree keeps user-selectable labels on Overview direct requests and removes the
+overbroad draft-label addition. Draft pending/amount/balance/receipt/reopen behavior remains covered.
 
 ## Matrix
 
@@ -33,8 +61,8 @@ renumber, or reassign the baseline numeric items.
 | P0.2 lines 100–104 | Verified member required on catalogs, budgets, labels, filters, reports and assignments | `tests::household::every_catalog_budget_filter_report_and_assignment_route_requires_a_member` | `68ff42b` | Verified |
 | D1 line 47; P0.3 lines 108–115 | Runtime health discovery, token-first sign-in, profile selection, persisted session, no silent member fallback | `tests::household::runtime_health_and_token_only_discovery_do_not_require_a_member_id`; household clean-browser, expired-session and stale-profile tests | `1cf547e`, `5456e39` | Verified |
 | §2 lines 33–34 | Private drafts/prompts/aliases/usage/preferences; designated-only assignment review | `tests::command_center::prompts_and_discard_are_private_and_scoped_to_one_member`; `tests::aliases::*`; `tests::assistant_usage::household_usage_is_member_scoped_and_read_only`; household switch/reload tests | `247488a`, `63afecd`, `fbd85bb`, `ae54637` | Verified |
-| §2 lines 35–38; P1.1 lines 123–130 | Sender cancel, receiver approve/decline, pending counts, destination-owner reversal, one approved reversal, legacy reversals | Seven `tests::transfer_requests` tests; household pending-count, approval-date, reversal and reopen tests | `85318c3`, `c2130ca`, `5456e39`, `ae54637` | Verified |
-| §2 line 39; D7 line 53; P1.3 lines 154–165 | Accounts in main navigation, My accounts default, explicit read-only other-member view, designated assignment review, history links | `tests::household::{assignment_requires_designated_member_and_is_atomic,assignment_proposals_validate_existence_ownership_and_viewer}`; household Accounts/assignment E2E; single-member clutter E2E | `63afecd` | Verified |
+| §2 lines 35–38; P1.1 lines 123–130 | Sender cancel, receiver approve/decline, pending counts, destination-owner reversal, one approved reversal, legacy reversals | Six `tests::transfer_requests` tests; household pending-count, approval-date, reversal and reopen tests | `85318c3`, `c2130ca`, `ae54637` | Verified |
+| §2 line 39; D7 line 53; P1.3 lines 154–165 | Accounts in main navigation, My accounts default, explicit read-only other-member view, designated assignment review, history links | `tests::household::{assignment_requires_designated_member_and_is_atomic,assignment_proposals_validate_existence_ownership_and_viewer}`; real local household GET/propose/reload/confirm E2E with disposable legacy fixture; single-member clutter E2E | `63afecd`, `7fd175c` | Verified |
 | Audit table line 68 | Command Center home, pending badge, collapsed histories, Accounts navigation, one error surface | Command Center E2E; household badge tests; `tests::command_center::*`; authoritative error regression | `36d3955`, `63afecd`, `85318c3` | Verified |
 | P1.2 line 134 | Member-private aliases resolve locally, including proposed/receiving-only accounts, and can be cleared | `tests::aliases::{aliases_are_private_normalized_and_role_scoped,proposed_aliases_promote_to_created_accounts_and_resolve_future_rows,household_assistant_context_labels_other_accounts_receiving_only}`; household reload/clear/privacy E2E | `247488a`, `ae54637` | Verified |
 | P1.2 line 135 | Other-member accounts are receiving-only in assistant context | `tests::aliases::household_assistant_context_labels_other_accounts_receiving_only`; assistant allowlist tests | `247488a` | Verified |
@@ -52,7 +80,8 @@ renumber, or reassign the baseline numeric items.
 | P2.1 line 184 | Transaction and transfer-source controls are writable-only, including while Overview shows My accounts | Household E2E asserts transaction/from exclude Member A and to retains approval-required Member A in both scopes | `fbd85bb`, `ae54637` | Verified |
 | P2.1 line 185; D6 line 52 | Member-namespaced browser preferences and private saved-filter CRUD | `tests::attribution::saved_filters_are_private_and_cross_member_crud_is_not_found`; household switch/reload preference/filter E2E | `141ca4e`, `fbd85bb`, `ae54637` | Verified |
 | P2.2 line 195; D3 line 49 | Other-member To option is approval-labeled; Reconciled is hidden with helper; Labels remain enabled | Household direct-transfer E2E | `c2130ca` | Verified |
-| P2.2 line 196 | Direct and reviewed-draft cross-member requests persist labels/amount, do not change balances before approval, and approve atomically as unreconciled labeled legs | `tests::transfer_requests::{overview_cross_member_transfer_is_pending_and_approval_applies_labels,reviewed_draft_transfer_labels_apply_to_posted_and_pending_paths}`; direct and combined household E2E | `141ca4e`, `c2130ca`, `5456e39`, `ae54637` | Verified |
+| P2.2 line 196; D3 line 49 | Overview direct cross-member requests persist sender-selected labels, do not change balances before approval, and approve atomically as unreconciled labeled legs | `tests::transfer_requests::overview_cross_member_transfer_is_pending_and_approval_applies_labels`; direct household E2E; Transfer Review label chips | `141ca4e`, `c2130ca`, `5456e39` | Verified |
+| P1.2 line 140; P2.2 line 196 | Reviewed draft cross-member requests persist amount and pending status, leave balances unchanged before approval, produce a receipt, and survive reopen | `tests::command_center::transfer_hints_and_assignment_permissions_match_the_save_path`; combined household draft/receipt/reopen E2E. Draft rows have no user-selectable label field because the audit does not require one. | `ac90f34`, `ae54637`, `7fd175c` | Verified |
 | P2.3 line 204; D6 line 52 | Migration 014 adds saver/batch/filter-owner/request-label fields and Ledger batch filtering | Four `tests::attribution` tests, including legacy migration preservation | `141ca4e` | Verified |
 | P2.3 line 205 | Ledger detail displays Saved by member and batch | Single-member and household filtered-receipt Ledger E2E | `ee27d05`, `fbd85bb` | Verified |
 | P2.3 line 206 | Non-owned/cross-member details hide Edit/Duplicate/Reconcile/Delete; eligible recipient sees Reverse transfer | `tests::scoping::state_ledger_and_reports_scope_values_to_the_selected_member`; household Ledger and TransferReview reversal E2E | `fbd85bb`, `ae54637` | Verified |
@@ -61,17 +90,17 @@ renumber, or reassign the baseline numeric items.
 | Audit table lines 75–79 | Exact member usage, assistant privacy/outage behavior, Overview, Ledger, shared catalogs/reports | `tests::assistant::*`, `tests::assistant_usage::*`, `tests::household::*`, `tests::scoping::*`; isolated browser suites | `68ff42b`–`ae54637` | Mock/local verified; live provider pending below |
 | §2 line 29 | Mobile/desktop parity, accessible keyboard/focus behavior | Existing keyboard/focus/navigation Playwright tests; historical 390×844 no-overflow observation | `36d3955`, `ae54637` | Partial: real soft keyboard/dictation pending |
 | §2 line 30 | OpenRouter allowlist/privacy and exact decimal member cost accounting | `tests::assistant::assistant_context_is_an_explicit_allowlist_without_private_transcript`; six `tests::assistant_usage` tests; `formatUsd` unit test | `4916ca7`, `247488a` | Mock verified; live provider pending below |
-| P3.1 line 220 | Integrated two-member token/profile, private state, direct/draft requests, approval/reversal, scope, Budgets, filters/preferences and read-only controls | `./frontend/scripts/household-e2e.sh` — 12/12; `./frontend/scripts/e2e.sh` — 48/48 | `ae54637` | Verified |
+| P3.1 line 220 | Integrated two-member token/profile, private state, direct/draft requests, approval/reversal, scope, Budgets, filters/preferences, real assignment review and read-only controls | `./frontend/scripts/household-e2e.sh` — 12/12; `./frontend/scripts/e2e.sh` — 48/48 | `ae54637`, `7fd175c` | Verified |
 | P3.1 line 221 | One sanctioned live synthetic OpenRouter UI call and exact usage cost after reopen | Not run: no sanctioned test credential injected; no `.env` read | — | Unverified external gate |
 | P3.1 line 222; audit line 80 | Real keyboard visibility, last-row scroll and OS dictation on phone/emulator | Not run: REA/Android tooling and device environment absent | — | Unverified external gate |
-| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below | `5456e39`, `ae54637` | Local criteria pass; two external gates pending |
+| P3.1 line 226 | Locked Rust, fmt, frontend tests/build, isolated Playwright, zero unexpected API failures | Exact commands and results below | `5456e39`, `ae54637`, `7fd175c` | Local criteria pass; two external gates pending |
 
 ## Final local gate
 
 | Command | Expected | Observed |
 | --- | --- | --- |
 | `cargo fmt --all -- --check` | No formatting drift | Passed |
-| `cargo test --locked` | All Rust tests pass | **141 passed, 0 failed** |
+| `cargo test --locked` | All Rust tests pass | **140 passed, 0 failed** |
 | `npm test` | All frontend unit tests pass | **24 passed** |
 | `npm run build` | TypeScript and production build pass | Passed |
 | `./frontend/scripts/e2e.sh` | Every single-member spec passes in isolation | **48 passed** across 8 specs |
@@ -81,6 +110,21 @@ renumber, or reassign the baseline numeric items.
 The Playwright auto fixture records browser API responses with status `>=400`. Tests explicitly mark
 deliberately exercised failures through `allowApiError`; the final runs reported **zero unexpected
 API 4xx/5xx responses**. Direct API fixture assertions separately require successful responses.
+
+## Assignment Review browser attestation
+
+The final household test `assignment review uses real local GET, propose, reload, and confirm` does
+not mock assignment endpoints. It seeds one unassigned legacy account directly into that test's
+disposable SQLite database, then uses the normal Accounts UI to verify:
+
+- Member B cannot see Assignment Review;
+- designated Member A sees the real GET result and cannot propose member zero;
+- propose sends the actual local request and persists the proposed owner;
+- reload performs a fresh GET and restores the proposed/selected state;
+- confirm sends the actual local request, removes the now-empty review, and persists `owner_member_id`;
+- the designated member's switched Member B view lists the account read-only.
+
+The earlier response-mock version was replaced by commit `7fd175c`.
 
 ## External prerequisite evidence
 

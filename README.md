@@ -437,7 +437,7 @@ Restart with the startup command above.
 
 ## Verified result
 
-P3.1 local verification on 2026-11-29: Rust fmt/check, **141 Rust tests**, **24 frontend unit
+P3.1 local verification on 2026-11-29: Rust fmt/check, **140 Rust tests**, **24 frontend unit
 tests**, the production build, **48/48 isolated single-member Playwright tests**, and **12/12
 isolated household Playwright tests** pass. The browser guard reports zero unexpected API
 4xx/5xx responses; deliberately exercised error paths are explicitly allowlisted. Each single-member
