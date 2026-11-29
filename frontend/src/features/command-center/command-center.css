@@ -239,6 +239,50 @@
   line-height: 1.5;
 }
 
+.cc-history-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cc-history-thinking {
+  margin-top: 6px;
+}
+
+.cc-history-thinking summary {
+  cursor: pointer;
+  color: #4f645b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.cc-thinking {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid #dfe5da;
+  border-radius: 12px;
+  background: #f8faf6;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.cc-thinking summary {
+  cursor: pointer;
+  font-weight: 750;
+  color: #245d49;
+}
+
+.cc-thinking-body {
+  margin: 8px 0 0;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
 .cc-history li time {
   flex: 0 0 auto;
   color: #93a199;

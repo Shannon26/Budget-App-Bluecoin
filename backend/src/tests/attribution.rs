@@ -196,9 +196,34 @@ async fn migration_015_preserves_the_active_draft_and_adds_a_nullable_question()
             .unwrap(),
         1
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM pragma_table_info('drafts') WHERE name = 'question_json'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(
+        sqlx::query_scalar::<_, Option<String>>("SELECT question_json FROM drafts WHERE member_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    sqlx::raw_sql(include_str!(
+        "../../migrations/016_draft_assistant_history.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let draft = Store::new(pool).load_draft(1, false).await.unwrap();
     assert_eq!(draft.rows.len(), 1);
     assert_eq!(draft.rows[0].row_id, "legacy-row");
+    assert_eq!(draft.prompts.len(), 1);
+    assert!(draft.prompts[0].thinking.is_none());
     assert!(draft.question.is_none());
 }
 

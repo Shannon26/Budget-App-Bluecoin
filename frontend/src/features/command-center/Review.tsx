@@ -13,6 +13,7 @@ import type {
   DraftRowKind,
 } from "../../shared/types";
 import DraftQuestionPanel from "./DraftQuestionPanel";
+import { ModelThinkingDetails, PromptHistoryDetails } from "./PromptHistoryDetails";
 import {
   accountLabel,
   amountToInput,
@@ -21,6 +22,7 @@ import {
   hasUnresolvedAccount,
   isReadyToSave,
   isValidCalendarDate,
+  latestAssistantThinking,
   newAccountBalanceLines,
   ownPrompts,
   parseAmountInput,
@@ -588,6 +590,7 @@ export default function Review({
     [draft.rows],
   );
   const prompts = useMemo(() => ownPrompts(draft.prompts), [draft.prompts]);
+  const latestThinking = useMemo(() => latestAssistantThinking(draft.prompts), [draft.prompts]);
   const assignableAccounts = useMemo(
     () => data.accounts.filter((account) => account.can_write && isAccountSelectable(account)),
     [data.accounts],
@@ -703,6 +706,7 @@ export default function Review({
           {notice}
         </div>
       )}
+      {!question && <ModelThinkingDetails thinking={latestThinking} />}
 
       {question && (
         <DraftQuestionPanel
@@ -910,21 +914,7 @@ export default function Review({
           >
             {busy || detailsBusy ? "Updating…" : "Update draft"}
           </button>
-          <details className="cc-history" data-testid="cc-prompt-history">
-            <summary>Prompt history</summary>
-            {prompts.length === 0 ? (
-              <p>No prompts in this draft yet.</p>
-            ) : (
-              <ol>
-                {prompts.map((prompt) => (
-                  <li key={`${prompt.submission_id}-${prompt.seq}`}>
-                    <span>{prompt.text}</span>
-                    <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </details>
+          <PromptHistoryDetails prompts={draft.prompts} />
         </div>
       )}
 

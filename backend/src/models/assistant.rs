@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::drafts::DraftRow;
 
@@ -11,6 +12,26 @@ pub struct AssistantRequest {
     pub rows: Vec<DraftRow>,
     pub account_names: Vec<AssistantAccountName>,
     pub category_names: Vec<AssistantCategoryName>,
+}
+
+/// One prior completed turn from the active draft passed to OpenRouter so the
+/// assistant keeps context until the draft is saved or discarded.
+#[derive(Debug, Clone)]
+pub struct AssistantHistoryTurn {
+    pub user_content: String,
+    pub assistant_content: String,
+    pub reasoning_details: Option<Value>,
+}
+
+/// Parsed proposal paired with the exact serialized request, raw assistant
+/// response, reasoning blocks, and displayable thinking text for this turn.
+#[derive(Debug, Clone, Default)]
+pub struct AssistantPrepared {
+    pub proposal: AssistantProposal,
+    pub outbound_user_content: Option<String>,
+    pub raw_content: Option<String>,
+    pub reasoning_details: Option<Value>,
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

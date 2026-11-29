@@ -64,14 +64,18 @@ pub(crate) async fn append_prompt(
         account_names,
         category_names,
     };
+    let mut history = state
+        .store
+        .draft_assistant_history(member.0, &body.client_prompt_id)
+        .await?;
     state
         .store
-        .redact_assistant_aliases(member.0, &mut request)
+        .redact_assistant_aliases(member.0, &mut request, &mut history)
         .await?;
 
-    let Some(mut proposal) = state
+    let Some(mut prepared) = state
         .assistant
-        .prepare(request, member.0, &body.client_prompt_id)
+        .prepare(request, history, member.0, &body.client_prompt_id)
         .await
         .ok()
     else {
@@ -85,26 +89,27 @@ pub(crate) async fn append_prompt(
         }));
     };
 
-    let message = if proposal.message.trim().is_empty() {
+    let message = if prepared.proposal.message.trim().is_empty() {
         None
     } else {
-        Some(proposal.message.clone())
+        Some(prepared.proposal.message.clone())
     };
-    if let Some(clarification) = proposal.clarification.take() {
+    if let Some(clarification) = prepared.proposal.clarification.take() {
         return Ok(Json(
             state
                 .store
-                .record_clarification(
+                .record_prepared_clarification(
                     member.0,
                     &body.client_prompt_id,
                     message,
                     clarification,
+                    &prepared,
                     state.identity.household_enabled,
                 )
                 .await?,
         ));
     }
-    if proposal.rows.is_empty() && proposal.edits.is_empty() {
+    if prepared.proposal.rows.is_empty() && prepared.proposal.edits.is_empty() {
         return Ok(Json(DraftResponse {
             question: draft.question.clone(),
             draft,
@@ -118,10 +123,10 @@ pub(crate) async fn append_prompt(
     Ok(Json(
         state
             .store
-            .apply_proposal(
+            .apply_prepared_proposal(
                 member.0,
                 &body.client_prompt_id,
-                proposal,
+                prepared,
                 message,
                 state.identity.household_enabled,
             )

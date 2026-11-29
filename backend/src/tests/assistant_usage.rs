@@ -277,10 +277,13 @@ async fn request_is_pinned_without_attribution_and_persists_cost_before_save() {
             "messages",
             "model",
             "provider",
+            "reasoning",
             "response_format"
         ]
     );
     assert_eq!(body["model"], MODEL);
+    assert_eq!(body["max_tokens"], 128000);
+    assert_eq!(body["reasoning"], json!({ "effort": "max" }));
     assert_eq!(body["provider"]["order"], json!([PROVIDER]));
     assert_eq!(body["provider"]["allow_fallbacks"], false);
     assert_eq!(body["provider"]["require_parameters"], true);
@@ -850,4 +853,197 @@ async fn deterministic_follow_ups_skip_paid_provider_and_explicit_additions_keep
     assert_eq!(batch_response["draft"]["rows"].as_array().unwrap().len(), 4);
     assert_eq!(server.requests().len(), 2);
     assert_eq!(usage(&app).await["completed_count"], 2);
+}
+
+#[tokio::test]
+async fn multi_turn_history_and_reasoning_persist_until_save_or_discard() {
+    let (app, _pool, _directory, server) = setup_mock(IdentityConfig::default()).await;
+    let hdfc = create_account(&app, "HDFC", 100000).await;
+    let _cash = create_account(&app, "Cash", 50000).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/draft/remember-alias",
+        json!({ "alias": "Secret Card", "account_id": hdfc, "target_role": "source" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let turn1_content = json!({
+        "rows": [],
+        "edits": [],
+        "message": "Need account detail.",
+        "clarification": "Which day and merchant was the ₹240 payment?"
+    })
+    .to_string();
+    let turn1_reasoning = json!([
+        { "type": "reasoning.text", "text": "The prompt mentions ₹240 on HDFC but omits the merchant." }
+    ]);
+    server.push(MockResponse {
+        status: StatusCode::OK,
+        body: json!({
+            "id": "gen-turn-1",
+            "model": MODEL,
+            "provider": "Sail Research",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": turn1_content,
+                    "reasoning_details": turn1_reasoning
+                }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost": 0.0001 }
+        }),
+    });
+
+    let (status, first) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "I paid ₹240 from Secret Card",
+            "client_prompt_id": "turn-1",
+            "local_date": "2026-11-27"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        first["draft"]["prompts"][1]["thinking"],
+        "The prompt mentions ₹240 on HDFC but omits the merchant."
+    );
+
+    let (status, reloaded) = send_json(&app, "GET", "/api/draft", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    assert_eq!(
+        reloaded["prompts"][1]["thinking"],
+        "The prompt mentions ₹240 on HDFC but omits the merchant."
+    );
+
+    let mut turn2_proposal = proposal("Lunch", hdfc);
+    turn2_proposal["rows"][0]["amount_minor"] = json!(24000);
+    turn2_proposal["rows"][0]["date"] = json!("2026-11-27");
+    let turn2_reasoning = json!([
+        { "type": "reasoning.text", "text": "User clarified it was Lunch; ready to add row." }
+    ]);
+    server.push(MockResponse {
+        status: StatusCode::OK,
+        body: json!({
+            "id": "gen-turn-2",
+            "model": MODEL,
+            "provider": "Sail Research",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": turn2_proposal.to_string(),
+                    "reasoning_details": turn2_reasoning
+                }
+            }],
+            "usage": { "prompt_tokens": 20, "completion_tokens": 30, "total_tokens": 50, "cost": 0.0002 }
+        }),
+    });
+
+    let (status, second) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "It was lunch today",
+            "client_prompt_id": "turn-2",
+            "local_date": "2026-11-28"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["draft"]["local_date"], "2026-11-27");
+    assert_eq!(second["draft"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        second["draft"]["prompts"][3]["thinking"],
+        "User clarified it was Lunch; ready to add row."
+    );
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body["messages"].as_array().unwrap().len(), 2);
+    let second_messages = requests[1].body["messages"].as_array().unwrap();
+    assert_eq!(second_messages.len(), 4);
+    assert_eq!(second_messages[0]["role"], "system");
+    assert_eq!(second_messages[1]["role"], "user");
+    assert_eq!(
+        second_messages[1]["content"],
+        requests[0].body["messages"][1]["content"]
+    );
+    assert_eq!(second_messages[2]["role"], "assistant");
+    assert_eq!(second_messages[2]["content"], turn1_content);
+    assert_eq!(second_messages[2]["reasoning_details"], turn1_reasoning);
+    assert_eq!(second_messages[3]["role"], "user");
+    assert!(!requests[1]
+        .body
+        .to_string()
+        .to_lowercase()
+        .contains("secret card"));
+    let second_context: Value =
+        serde_json::from_str(second_messages[3]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(second_context["local_date"], "2026-11-27");
+    assert_eq!(second_context["text"], "It was lunch today");
+
+    let revision = second["draft"]["revision"].as_i64().unwrap();
+    let (status, saved) = send_json(
+        &app,
+        "POST",
+        "/api/draft/save",
+        json!({ "revision": revision }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    server.push(valid_completion("gen-after-save", "Tea", hdfc, Some("0.0001")));
+    let (status, fresh) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Tea ₹50 on HDFC",
+            "client_prompt_id": "turn-after-save",
+            "local_date": "2026-11-29"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_eq!(fresh["draft"]["local_date"], "2026-11-29");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[2].body["messages"].as_array().unwrap().len(),
+        2,
+        "history must not leak across saved drafts"
+    );
+
+    let (status, discarded) = send_json(&app, "POST", "/api/draft/discard", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{discarded}");
+    server.push(valid_completion(
+        "gen-after-discard",
+        "Snack",
+        hdfc,
+        Some("0.0001"),
+    ));
+    let (status, fresh_after_discard) = send_json(
+        &app,
+        "POST",
+        "/api/draft/prompt",
+        json!({
+            "text": "Snack ₹30 on HDFC",
+            "client_prompt_id": "turn-after-discard",
+            "local_date": "2026-11-30"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fresh_after_discard}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[3].body["messages"].as_array().unwrap().len(),
+        2,
+        "history must not leak across discarded drafts"
+    );
 }

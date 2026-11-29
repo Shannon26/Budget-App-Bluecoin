@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { Account, Draft, DraftQuestion } from "../../shared/types";
 import { isAccountSelectable } from "../accounts/accountClassification";
+import { ModelThinkingDetails } from "./PromptHistoryDetails";
+import { assistantThinkingForSubmission, latestAssistantThinking } from "./draft";
 
 interface DraftQuestionPanelProps {
   question: DraftQuestion;
@@ -52,6 +54,9 @@ export default function DraftQuestionPanel({
       question.context !== requestText &&
       question.context !== question.pending_text,
   );
+  const thinking =
+    assistantThinkingForSubmission(draft.prompts, question.submission_id) ??
+    latestAssistantThinking(draft.prompts);
   const accountQuestion =
     question.kind === "required_field" && question.field === "account";
   const accountChoices = accountQuestion
@@ -75,6 +80,7 @@ export default function DraftQuestionPanel({
         <p className="section-kicker">Draft question</p>
         <h3>{question.text}</h3>
       </div>
+      <ModelThinkingDetails thinking={thinking} />
       {(requestText || question.context) && (
         <div className="cc-question-context" data-testid="cc-question-context">
           {requestText && (

@@ -12,10 +12,18 @@ import type {
 } from "../../shared/types";
 import AccountsView from "./AccountsView";
 import DraftQuestionPanel from "./DraftQuestionPanel";
+import { ModelThinkingDetails, PromptHistoryDetails } from "./PromptHistoryDetails";
 import Receipt from "./Receipt";
 import Review from "./Review";
 import TransferReview from "./TransferReview";
-import { blankDraftRow, formatUsd, newLocalRowId, nextOrdinal, ownPrompts } from "./draft";
+import {
+  blankDraftRow,
+  formatUsd,
+  latestAssistantThinking,
+  newLocalRowId,
+  nextOrdinal,
+  ownPrompts,
+} from "./draft";
 
 export type CommandScreen = "command-center" | "review" | "transfer-review" | "accounts";
 
@@ -378,6 +386,7 @@ export default function CommandCenter({
 
   const prompts = ownPrompts(draft.prompts);
   const question = draft.question;
+  const latestThinking = latestAssistantThinking(draft.prompts);
 
   if (receipt && showReceipt) {
     return (
@@ -532,21 +541,9 @@ export default function CommandCenter({
         </div>
       )}
 
-      <details className="cc-history" data-testid="cc-prompt-history">
-        <summary>Prompt history</summary>
-        {prompts.length === 0 ? (
-          <p>No prompts in this draft yet.</p>
-        ) : (
-          <ol>
-            {prompts.map((prompt) => (
-              <li key={`${prompt.submission_id}-${prompt.seq}`}>
-                <span>{prompt.text}</span>
-                <time dateTime={prompt.created_at}>{prompt.created_at.slice(0, 10)}</time>
-              </li>
-            ))}
-          </ol>
-        )}
-      </details>
+      {!question && <ModelThinkingDetails thinking={latestThinking} />}
+
+      <PromptHistoryDetails prompts={draft.prompts} />
 
       {error && (
         <div className="cc-inline-error" role="alert">

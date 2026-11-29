@@ -13,15 +13,19 @@ use tracing::{info, warn};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AssistantProposal, AssistantRequest, DraftRow, DraftRowKind, DraftRowStatus, DraftSource,
+    AssistantHistoryTurn, AssistantPrepared, AssistantProposal, AssistantRequest, DraftRow,
+    DraftRowKind, DraftRowStatus, DraftSource,
 };
 use crate::store::Store;
 
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1017";
 const DEFAULT_PROVIDER: &str = "sail-research/fp4";
 const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_REQUEST_BYTES: usize = 32 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_PROMPT_BYTES: usize = 32 * 1024;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_OUTPUT_TOKENS: u32 = 128_000;
+const REASONING_EFFORT: &str = "max";
 const MAX_NEW_ROWS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,19 +149,24 @@ impl AssistantClient {
     pub(crate) async fn prepare(
         &self,
         request: AssistantRequest,
+        history: Vec<AssistantHistoryTurn>,
         member_id: i64,
         submission_id: &str,
-    ) -> AppResult<AssistantProposal> {
+    ) -> AppResult<AssistantPrepared> {
         match self.mode {
-            AssistantMode::Disabled => {
-                let mut proposal = AssistantProposal::default();
-                proposal.message =
-                    "Assistant is not configured. Add or edit rows manually.".to_string();
-                Ok(proposal)
-            }
-            AssistantMode::Stub => Ok(Self::stub_proposal(&request)),
+            AssistantMode::Disabled => Ok(AssistantPrepared {
+                proposal: AssistantProposal {
+                    message: "Assistant is not configured. Add or edit rows manually.".to_string(),
+                    ..AssistantProposal::default()
+                },
+                ..AssistantPrepared::default()
+            }),
+            AssistantMode::Stub => Ok(AssistantPrepared {
+                proposal: Self::stub_proposal(&request),
+                ..AssistantPrepared::default()
+            }),
             AssistantMode::OpenRouter => {
-                self.prepare_openrouter(request, member_id, submission_id)
+                self.prepare_openrouter(request, history, member_id, submission_id)
                     .await
             }
         }
@@ -199,9 +208,10 @@ impl AssistantClient {
     async fn prepare_openrouter(
         &self,
         request: AssistantRequest,
+        history: Vec<AssistantHistoryTurn>,
         member_id: i64,
         submission_id: &str,
-    ) -> AppResult<AssistantProposal> {
+    ) -> AppResult<AssistantPrepared> {
         let store = self.usage_store.as_ref().ok_or_else(unavailable)?;
         let claimed = store
             .claim_assistant_attempt(member_id, submission_id, &self.model, DEFAULT_PROVIDER)
@@ -219,7 +229,7 @@ impl AssistantClient {
         }
 
         let result = self
-            .prepare_openrouter_claimed(request, member_id, submission_id)
+            .prepare_openrouter_claimed(request, history, member_id, submission_id)
             .await;
         if result.is_err() {
             // Completed billed responses keep their usage row; only a still-
@@ -234,29 +244,47 @@ impl AssistantClient {
     async fn prepare_openrouter_claimed(
         &self,
         request: AssistantRequest,
+        history: Vec<AssistantHistoryTurn>,
         member_id: i64,
         submission_id: &str,
-    ) -> AppResult<AssistantProposal> {
+    ) -> AppResult<AssistantPrepared> {
         let api_key = self.api_key.as_deref().ok_or_else(unavailable)?;
         let serialized_request = serde_json::to_string(&request).map_err(|_| invalid_proposal())?;
-        if serialized_request.len() > MAX_REQUEST_BYTES {
+        if serialized_request.len() > MAX_PROMPT_BYTES {
             return Err(AppError::BadRequest(
                 "prompt is too large; shorten it and try again".to_string(),
             ));
         }
 
+        let mut messages = Vec::with_capacity(2 + history.len() * 2);
+        messages.push(json!({
+            "role": "system",
+            "content": SYSTEM_PROMPT,
+        }));
+        for turn in history {
+            messages.push(json!({
+                "role": "user",
+                "content": turn.user_content,
+            }));
+            let mut assistant_message = serde_json::Map::new();
+            assistant_message.insert("role".to_string(), json!("assistant"));
+            assistant_message.insert("content".to_string(), json!(turn.assistant_content));
+            if let Some(reasoning_details) = turn.reasoning_details {
+                assistant_message.insert("reasoning_details".to_string(), reasoning_details);
+            }
+            messages.push(Value::Object(assistant_message));
+        }
+        messages.push(json!({
+            "role": "user",
+            "content": &serialized_request,
+        }));
+
         let body = json!({
             "model": self.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": serialized_request,
-                },
-            ],
+            "messages": messages,
+            "reasoning": {
+                "effort": REASONING_EFFORT,
+            },
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -265,7 +293,7 @@ impl AssistantClient {
                     "schema": proposal_schema(),
                 },
             },
-            "max_tokens": 2000,
+            "max_tokens": MAX_OUTPUT_TOKENS,
             "provider": {
                 "order": [DEFAULT_PROVIDER],
                 "allow_fallbacks": false,
@@ -273,6 +301,11 @@ impl AssistantClient {
             },
         });
         let serialized_body = serde_json::to_string(&body).map_err(|_| invalid_proposal())?;
+        if serialized_body.len() > MAX_REQUEST_BYTES {
+            return Err(AppError::BadRequest(
+                "draft conversation is too large; save or discard and try again".to_string(),
+            ));
+        }
 
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
@@ -366,11 +399,12 @@ impl AssistantClient {
             return Err(unavailable());
         }
 
-        let content = payload
+        let message = payload
             .get("choices")
             .and_then(|choices| choices.get(0))
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("content"))
+            .and_then(|choice| choice.get("message"));
+        let content = message
+            .and_then(|msg| msg.get("content"))
             .and_then(|content| content.as_str())
             .ok_or_else(|| {
                 warn!(
@@ -382,6 +416,11 @@ impl AssistantClient {
                 );
                 invalid_proposal()
             })?;
+        let reasoning_details = message
+            .and_then(|msg| msg.get("reasoning_details"))
+            .filter(|value| matches!(value, Value::Array(items) if !items.is_empty()))
+            .cloned();
+        let thinking = message.and_then(extract_thinking);
 
         let mut proposal: AssistantProposal = serde_json::from_str(content).map_err(|_| {
             warn!(
@@ -435,7 +474,49 @@ impl AssistantClient {
             edits = proposal.edits.len(),
             "assistant proposal prepared"
         );
-        Ok(proposal)
+        Ok(AssistantPrepared {
+            proposal,
+            outbound_user_content: Some(serialized_request),
+            raw_content: Some(content.to_string()),
+            reasoning_details,
+            thinking,
+        })
+    }
+}
+
+fn extract_thinking(message: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(items) = message
+        .get("reasoning_details")
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("summary").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if let Some(text) = text {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(text) = message
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .or_else(|| message.get("reasoning_content").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            parts.push(text.to_string());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
     }
 }
 
@@ -469,13 +550,16 @@ fn reported_cost(value: Option<&Value>) -> Option<Decimal> {
 const SYSTEM_PROMPT: &str =
     "You are the Paisa draft assistant. You may only propose changes to an \
     unsaved draft: append new draft rows or replace existing rows by their stable row_id. You must \
-    never post to the ledger, approve transfers, or change saved records. The user message is an \
-    allowlisted JSON object containing the submitted text, the local date, current unsaved rows, \
-    and permitted saved account and category names. Resolve references using only that context; \
-    ask for clarification instead of guessing when an account, date, amount, or row reference is \
-    ambiguous. Account names marked read_only belong to another member: use them only as a transfer \
-    destination, never as an expense, income, or transfer sending account. Return only JSON that \
-    matches the supplied strict schema. Use snake_case row kinds \
+    never post to the ledger, approve transfers, or change saved records. Prior user and \
+    assistant messages in this conversation are earlier turns of the current unsaved draft. The \
+    latest user message is an allowlisted JSON object containing the newly submitted text, the \
+    local date, current live unsaved rows, and permitted saved account and category names. Use \
+    the conversation history together with the latest JSON context to resolve follow-ups and \
+    clarification answers without repeating a question the user already answered; ask for \
+    clarification instead of guessing when an account, date, amount, or row reference is \
+    still ambiguous. Account names marked read_only belong to another member: use them only as \
+    a transfer destination, never as an expense, income, or transfer sending account. Return \
+    only JSON that matches the supplied strict schema. Use snake_case row kinds \
     (expense, income, transfer, new_account) and statuses (ready, needs_input), positive integer \
     paise for amounts, and YYYY-MM-DD dates. Set manual=false and source=assistant for new rows, \
     and preserve manual=true and existing row_id and ordinal fields on edits.";

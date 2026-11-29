@@ -428,6 +428,7 @@ export interface DraftPrompt {
   seq: number;
   role: string;
   text: string;
+  thinking?: string;
   created_at: string;
 }
 

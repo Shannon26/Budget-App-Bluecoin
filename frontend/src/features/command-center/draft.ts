@@ -152,6 +152,31 @@ export function ownPrompts(prompts: DraftPrompt[]): DraftPrompt[] {
   return prompts.filter((prompt) => prompt.role === "user" || prompt.role === "member");
 }
 
+/** Return the model thinking recorded for a specific submission, if any. */
+export function assistantThinkingForSubmission(
+  prompts: DraftPrompt[],
+  submissionId: string,
+): string | null {
+  const match = prompts.find(
+    (prompt) =>
+      prompt.submission_id === submissionId &&
+      prompt.role === "assistant" &&
+      Boolean(prompt.thinking?.trim()),
+  );
+  return match?.thinking?.trim() || null;
+}
+
+/** Return the latest assistant thinking text recorded in the active draft. */
+export function latestAssistantThinking(prompts: DraftPrompt[]): string | null {
+  for (let index = prompts.length - 1; index >= 0; index -= 1) {
+    const prompt = prompts[index];
+    if (prompt.role === "assistant" && prompt.thinking?.trim()) {
+      return prompt.thinking.trim();
+    }
+  }
+  return null;
+}
+
 export function isValidCalendarDate(value: string | null): value is string {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);

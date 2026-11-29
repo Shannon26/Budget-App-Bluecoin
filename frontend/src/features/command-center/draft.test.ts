@@ -3,6 +3,7 @@ import type { Account, AccountTypeDefinition, Category, DraftPrompt, DraftRow, S
 import {
   accountLabel,
   amountToInput,
+  assistantThinkingForSubmission,
   blankDraftRow,
   formatAmount,
   formatGroupDate,
@@ -11,6 +12,7 @@ import {
   hasUnresolvedAccount,
   isReadyToSave,
   isValidCalendarDate,
+  latestAssistantThinking,
   newAccountBalanceLines,
   nextOrdinal,
   ownPrompts,
@@ -252,6 +254,32 @@ describe("review and receipt helpers", () => {
     expect(formatUsd("10.000")).toBe("10");
     expect(formatUsd("0")).toBe("0");
     expect(formatUsd("not-a-cost")).toBe("Unavailable");
+  });
+
+  it("extracts per-submission and latest assistant thinking text", () => {
+    const prompts: DraftPrompt[] = [
+      { submission_id: "a", seq: 1, role: "member", text: "lunch", created_at: "" },
+      {
+        submission_id: "a",
+        seq: 2,
+        role: "assistant",
+        text: "Which account?",
+        thinking: "Checking account matches...",
+        created_at: "",
+      },
+      { submission_id: "b", seq: 1, role: "member", text: "HDFC", created_at: "" },
+      {
+        submission_id: "b",
+        seq: 2,
+        role: "assistant",
+        text: "Prepared 1 row.",
+        thinking: "   ",
+        created_at: "",
+      },
+    ];
+    expect(assistantThinkingForSubmission(prompts, "a")).toBe("Checking account matches...");
+    expect(assistantThinkingForSubmission(prompts, "b")).toBeNull();
+    expect(latestAssistantThinking(prompts)).toBe("Checking account matches...");
   });
 
   it("summarizes receipt ids as counts", () => {

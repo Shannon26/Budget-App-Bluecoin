@@ -222,6 +222,8 @@ pub struct DraftPrompt {
     pub seq: i64,
     pub role: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     pub created_at: String,
 }
 

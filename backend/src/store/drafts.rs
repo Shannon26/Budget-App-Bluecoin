@@ -99,6 +99,115 @@ fn normalize_alias(value: &str) -> String {
         .to_lowercase()
 }
 
+fn redact_history_user_json(
+    input: &str,
+    pairs: &[(String, String)],
+    ambiguous: &[String],
+) -> String {
+    if let Ok(mut value) = serde_json::from_str::<Value>(input) {
+        let mut changed = false;
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(Value::String(text)) = obj.get_mut("text") {
+                let redacted = redact_plain_text(text, pairs, ambiguous);
+                if redacted != *text {
+                    *text = redacted;
+                    changed = true;
+                }
+            }
+            if let Some(Value::Array(rows)) = obj.get_mut("rows") {
+                for row in rows {
+                    changed |= redact_row_account_fields(row, pairs, ambiguous);
+                }
+            }
+        }
+        if changed {
+            if let Ok(serialized) = serde_json::to_string(&value) {
+                return serialized;
+            }
+        }
+        return input.to_string();
+    }
+    redact_plain_text(input, pairs, ambiguous)
+}
+
+fn redact_history_assistant_json(
+    input: &str,
+    pairs: &[(String, String)],
+    ambiguous: &[String],
+) -> String {
+    if let Ok(mut value) = serde_json::from_str::<Value>(input) {
+        let mut changed = false;
+        if let Some(obj) = value.as_object_mut() {
+            for key in ["message", "clarification"] {
+                if let Some(Value::String(text)) = obj.get_mut(key) {
+                    let redacted = redact_plain_text(text, pairs, ambiguous);
+                    if redacted != *text {
+                        *text = redacted;
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(Value::Array(rows)) = obj.get_mut("rows") {
+                for row in rows {
+                    changed |= redact_row_account_fields(row, pairs, ambiguous);
+                }
+            }
+            if let Some(Value::Array(edits)) = obj.get_mut("edits") {
+                for edit in edits {
+                    if let Some(row) = edit.get_mut("row") {
+                        changed |= redact_row_account_fields(row, pairs, ambiguous);
+                    }
+                }
+            }
+        }
+        if changed {
+            if let Ok(serialized) = serde_json::to_string(&value) {
+                return serialized;
+            }
+        }
+        return input.to_string();
+    }
+    redact_plain_text(input, pairs, ambiguous)
+}
+
+fn redact_row_account_fields(
+    row: &mut Value,
+    pairs: &[(String, String)],
+    ambiguous: &[String],
+) -> bool {
+    let Some(obj) = row.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for field in ["account_name", "to_account_name"] {
+        let Some(Value::String(name)) = obj.get(field) else {
+            continue;
+        };
+        let normalized = normalize_alias(name);
+        if let Some((_, replacement)) = pairs.iter().find(|(alias, _)| *alias == normalized) {
+            if name != replacement {
+                obj.insert(field.to_string(), Value::String(replacement.clone()));
+                changed = true;
+            }
+        } else if ambiguous.contains(&normalized) {
+            obj.insert(field.to_string(), Value::Null);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn redact_plain_text(input: &str, pairs: &[(String, String)], ambiguous: &[String]) -> String {
+    let mut output = input.to_string();
+    for (alias, replacement) in pairs {
+        output = replace_alias_phrase(&output, alias, replacement);
+    }
+    for alias in ambiguous {
+        output = replace_alias_phrase(&output, alias, "an account");
+    }
+    output
+}
+
 fn replace_alias_phrase(input: &str, alias: &str, replacement: &str) -> String {
     let alias_words = alias.split_whitespace().collect::<Vec<_>>();
     if alias_words.is_empty() {
@@ -233,22 +342,25 @@ impl Store {
     where
         E: Executor<'e, Database = Sqlite>,
     {
-        let stored = sqlx::query_as::<_, (String, i64, String, String, String)>(
-            "SELECT submission_id, seq, role, text, created_at FROM draft_prompts
-             WHERE member_id = ? ORDER BY seq, created_at",
+        let stored = sqlx::query_as::<_, (String, i64, String, String, Option<String>, String)>(
+            "SELECT submission_id, seq, role, text, thinking, created_at FROM draft_prompts
+             WHERE member_id = ? ORDER BY created_at, rowid, seq",
         )
         .bind(member_id)
         .fetch_all(executor)
         .await?;
         Ok(stored
             .into_iter()
-            .map(|(submission_id, seq, role, text, created_at)| DraftPrompt {
-                submission_id,
-                seq,
-                role,
-                text,
-                created_at,
-            })
+            .map(
+                |(submission_id, seq, role, text, thinking, created_at)| DraftPrompt {
+                    submission_id,
+                    seq,
+                    role,
+                    text,
+                    thinking,
+                    created_at,
+                },
+            )
             .collect())
     }
 
@@ -1081,10 +1193,82 @@ impl Store {
         Self::refresh_draft_rows_in(&mut connection, member_id, enforce, &mut draft.rows).await
     }
 
+    pub async fn draft_assistant_history(
+        &self,
+        member_id: i64,
+        current_submission_id: &str,
+    ) -> AppResult<Vec<AssistantHistoryTurn>> {
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
+            "SELECT submission_id, role, text, provider_user_content, provider_assistant_content, reasoning_details_json
+             FROM draft_prompts
+             WHERE member_id = ?
+             ORDER BY created_at, rowid, seq",
+        )
+        .bind(member_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut order = Vec::<String>::new();
+        let mut by_submission =
+            HashMap::<String, (Option<String>, Option<String>, Option<Value>)>::new();
+        for (
+            submission_id,
+            role,
+            text,
+            provider_user_content,
+            provider_assistant_content,
+            reasoning_details_json,
+        ) in rows
+        {
+            if submission_id == current_submission_id {
+                continue;
+            }
+            if !by_submission.contains_key(&submission_id) {
+                order.push(submission_id.clone());
+                by_submission.insert(submission_id.clone(), (None, None, None));
+            }
+            let entry = by_submission
+                .get_mut(&submission_id)
+                .expect("submission entry inserted");
+            if role == "member" || role == "user" {
+                entry.0 = Some(provider_user_content.unwrap_or(text));
+            } else if role == "assistant" {
+                entry.1 = Some(provider_assistant_content.unwrap_or(text));
+                entry.2 = reasoning_details_json
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+            }
+        }
+
+        let mut history = Vec::new();
+        for submission_id in order {
+            if let Some((Some(user_content), Some(assistant_content), reasoning_details)) =
+                by_submission.remove(&submission_id)
+            {
+                history.push(AssistantHistoryTurn {
+                    user_content,
+                    assistant_content,
+                    reasoning_details,
+                });
+            }
+        }
+        Ok(history)
+    }
+
     pub async fn redact_assistant_aliases(
         &self,
         member_id: i64,
         request: &mut AssistantRequest,
+        history: &mut [AssistantHistoryTurn],
     ) -> AppResult<()> {
         let rows = sqlx::query_as::<_, (String, Option<i64>, Option<String>, Option<String>)>(
             "SELECT ma.alias, ma.account_id, ma.proposed_row_id, a.name
@@ -1127,42 +1311,56 @@ impl Store {
         let mut ambiguous_aliases = ambiguous.into_iter().collect::<Vec<_>>();
         ambiguous_aliases
             .sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
-        for (alias, replacement) in replacement_pairs {
-            request.text = replace_alias_phrase(&request.text, &alias, &replacement);
+        for (alias, replacement) in &replacement_pairs {
+            request.text = replace_alias_phrase(&request.text, alias, replacement);
             for row in &mut request.rows {
                 if row
                     .account_name
                     .as_deref()
-                    .is_some_and(|name| normalize_alias(name) == alias)
+                    .is_some_and(|name| normalize_alias(name) == *alias)
                 {
                     row.account_name = Some(replacement.clone());
                 }
                 if row
                     .to_account_name
                     .as_deref()
-                    .is_some_and(|name| normalize_alias(name) == alias)
+                    .is_some_and(|name| normalize_alias(name) == *alias)
                 {
                     row.to_account_name = Some(replacement.clone());
                 }
             }
         }
-        for alias in ambiguous_aliases {
-            request.text = replace_alias_phrase(&request.text, &alias, "an account");
+        for alias in &ambiguous_aliases {
+            request.text = replace_alias_phrase(&request.text, alias, "an account");
             for row in &mut request.rows {
                 if row
                     .account_name
                     .as_deref()
-                    .is_some_and(|name| normalize_alias(name) == alias)
+                    .is_some_and(|name| normalize_alias(name) == *alias)
                 {
                     row.account_name = None;
                 }
                 if row
                     .to_account_name
                     .as_deref()
-                    .is_some_and(|name| normalize_alias(name) == alias)
+                    .is_some_and(|name| normalize_alias(name) == *alias)
                 {
                     row.to_account_name = None;
                 }
+            }
+        }
+        if !replacement_pairs.is_empty() || !ambiguous_aliases.is_empty() {
+            for turn in history {
+                turn.user_content = redact_history_user_json(
+                    &turn.user_content,
+                    &replacement_pairs,
+                    &ambiguous_aliases,
+                );
+                turn.assistant_content = redact_history_assistant_json(
+                    &turn.assistant_content,
+                    &replacement_pairs,
+                    &ambiguous_aliases,
+                );
             }
         }
         Ok(())
@@ -1177,12 +1375,32 @@ impl Store {
         local_date: Option<&str>,
         enforce: bool,
     ) -> AppResult<Draft> {
-        let local_date = local_date
+        let explicit_date = local_date
             .and_then(date_only)
-            .filter(|value| is_valid_calendar_date(value))
-            .unwrap_or_else(today_string);
+            .filter(|value| is_valid_calendar_date(value));
+        let local_date = explicit_date.clone().unwrap_or_else(today_string);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Self::ensure_draft_in(&mut *tx, member_id, &local_date).await?;
+        if let Some(date) = explicit_date {
+            let row_count =
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM draft_rows WHERE member_id = ?")
+                    .bind(member_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let prompt_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM draft_prompts WHERE member_id = ?",
+            )
+            .bind(member_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if row_count == 0 && prompt_count == 0 {
+                sqlx::query("UPDATE drafts SET local_date = ? WHERE member_id = ?")
+                    .bind(&date)
+                    .bind(member_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         let existing = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM draft_prompts WHERE member_id = ? AND submission_id = ?",
         )
@@ -1207,8 +1425,48 @@ impl Store {
         Ok(draft)
     }
 
+    async fn persist_turn_metadata_in(
+        tx: &mut SqliteConnection,
+        member_id: i64,
+        submission_id: &str,
+        outbound_user_content: Option<&str>,
+        raw_assistant_content: Option<&str>,
+        reasoning_details: Option<&Value>,
+        thinking: Option<&str>,
+    ) -> AppResult<()> {
+        if let Some(user_content) = outbound_user_content {
+            sqlx::query(
+                "UPDATE draft_prompts
+                 SET provider_user_content = ?
+                 WHERE member_id = ? AND submission_id = ? AND seq = 1 AND role IN ('member', 'user')",
+            )
+            .bind(user_content)
+            .bind(member_id)
+            .bind(submission_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let reasoning_json = reasoning_details.map(encode_json).transpose()?;
+        if raw_assistant_content.is_some() || reasoning_json.is_some() || thinking.is_some() {
+            sqlx::query(
+                "UPDATE draft_prompts
+                 SET thinking = ?, provider_assistant_content = ?, reasoning_details_json = ?
+                 WHERE member_id = ? AND submission_id = ? AND seq = 2 AND role = 'assistant'",
+            )
+            .bind(thinking)
+            .bind(raw_assistant_content)
+            .bind(reasoning_json)
+            .bind(member_id)
+            .bind(submission_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Apply a proposal without disturbing rows that were not explicitly named
     /// in `edits`. Follow-ups are idempotent per submission ID.
+    #[cfg(test)]
     pub async fn apply_proposal(
         &self,
         member_id: i64,
@@ -1228,6 +1486,43 @@ impl Store {
             enforce,
         )
         .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
+    pub async fn apply_prepared_proposal(
+        &self,
+        member_id: i64,
+        submission_id: &str,
+        prepared: AssistantPrepared,
+        message: Option<String>,
+        enforce: bool,
+    ) -> AppResult<DraftResponse> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::ensure_draft_in(&mut *tx, member_id, &today_string()).await?;
+        let already_recorded = Self::response_recorded_in(&mut tx, member_id, submission_id).await?;
+        let mut response = Self::apply_proposal_in(
+            &mut tx,
+            member_id,
+            submission_id,
+            prepared.proposal,
+            message,
+            enforce,
+        )
+        .await?;
+        if !already_recorded {
+            Self::persist_turn_metadata_in(
+                &mut tx,
+                member_id,
+                submission_id,
+                prepared.outbound_user_content.as_deref(),
+                prepared.raw_content.as_deref(),
+                prepared.reasoning_details.as_ref(),
+                prepared.thinking.as_deref(),
+            )
+            .await?;
+            response.draft.prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
+        }
         tx.commit().await?;
         Ok(response)
     }
@@ -1365,12 +1660,13 @@ impl Store {
         })
     }
 
-    pub async fn record_clarification(
+    pub async fn record_prepared_clarification(
         &self,
         member_id: i64,
         submission_id: &str,
         message: Option<String>,
         clarification: String,
+        prepared: &AssistantPrepared,
         enforce: bool,
     ) -> AppResult<DraftResponse> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -1395,8 +1691,19 @@ impl Store {
             targets: Vec::new(),
             pending_text: None,
         };
-        let response =
+        let mut response =
             Self::record_question_response_in(&mut tx, member_id, question, enforce).await?;
+        Self::persist_turn_metadata_in(
+            &mut tx,
+            member_id,
+            submission_id,
+            prepared.outbound_user_content.as_deref(),
+            prepared.raw_content.as_deref(),
+            prepared.reasoning_details.as_ref(),
+            prepared.thinking.as_deref(),
+        )
+        .await?;
+        response.draft.prompts = Self::draft_prompts_in(&mut *tx, member_id).await?;
         tx.commit().await?;
         Ok(response)
     }
@@ -2406,8 +2713,9 @@ impl Store {
             .await?;
         Self::write_question_in(&mut *tx, member_id, None).await?;
         sqlx::query(
-            "UPDATE drafts SET revision = revision + 1, updated_at = ? WHERE member_id = ?",
+            "UPDATE drafts SET revision = revision + 1, local_date = ?, updated_at = ? WHERE member_id = ?",
         )
+        .bind(today_string())
         .bind(&created_at)
         .bind(member_id)
         .execute(&mut *tx)
