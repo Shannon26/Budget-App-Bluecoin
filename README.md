@@ -444,9 +444,10 @@ deliberately exercised error paths are explicitly allowlisted. Each single-membe
 household test starts against its own disposable SQLite database, with no production reset endpoint.
 The former shared-database ordering failures are eliminated rather than accepted. One sanctioned
 live OpenRouter smoke passed through the normal UI with exact reopened cost `0.00012084 USD`.
-Real Android Chrome keyboard-open layout, 25-row Review/editor reachability, and Save round trip
-passed on a physical device. OS dictation remains unverified after offline acoustic attempts; the
-sanitized evidence and exact manual next step are in
+Real Android Chrome keyboard-open layout, 25-row Review/editor reachability, Save round trip, and
+the approved typed-input handoff passed on a physical device. The user waived completing the
+Android dictation-to-Review check and approved finishing with typed input; OS dictation is therefore
+not independently verified end to end. Sanitized evidence is in
 [`docs/command-center-profile-acceptance.md`](docs/command-center-profile-acceptance.md).
 
 Historical baseline verified on 2026-11-26:
